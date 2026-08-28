@@ -1,8 +1,10 @@
 
 SRCS=virgo.c
 OBJS=$(SRCS:.c=.o)
+CC?=gcc
+WINDRES?=windres
 CFLAGS=-std=c89 -pedantic -Wall -O3 -nostdlib -fno-asynchronous-unwind-tables -fno-builtin -fno-ident -ffunction-sections -fdata-sections
-LIBS=-lgdi32 -luser32 -lshell32 -lkernel32
+LIBS=-lgdi32 -luser32 -lshell32 -lkernel32 -ldwmapi
 LDFLAGS=-static -nostdlib -fno-builtin -s -Wl,-e,__main,--gc-sections,-subsystem,windows $(LIBS)
 ARCH=32
 ifeq ($(ARCH), 64)
@@ -17,9 +19,9 @@ EXE=$(NAME).exe
 all: $(EXE)
 $(EXE): $(OBJS) $(NAME).res
 	$(CC) -o $(EXE) $(OBJS) $(NAME).res -m$(ARCH) $(LDFLAGS)
-	
+
 $(NAME).res: $(NAME).rc
-	windres -O coff -F $(WINDRES_ARCH) $(NAME).rc $(NAME).res 
+	$(WINDRES) -O coff -F $(WINDRES_ARCH) $(NAME).rc $(NAME).res
 	
 .c.o:
 	$(CC) -o $@ $(CFLAGS) -m$(ARCH) -c $<

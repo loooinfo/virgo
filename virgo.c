@@ -1,9 +1,10 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <shellapi.h>
+#include <dwmapi.h>
 
 #define sb_free(a) ((a) ? HeapFree(GetProcessHeap(), 0, stb__sbraw(a)), 0 : 0)
-#define sb_push(a, v) (stb__sbmaybegrow(a, 1), (a)[stb__sbn(a)++] = (v))
+#define sb_push(a, v) (stb__sbgrow(a, 1), (a)[stb__sbn(a)++] = (v))
 #define sb_count(a) ((a) ? stb__sbn(a) : 0)
 
 #define stb__sbraw(a) ((int *)(a)-2)
@@ -18,7 +19,16 @@
 #define MOD_NOREPEAT 0x4000
 #endif
 
+#ifndef DWMWA_CLOAKED
+#define DWMWA_CLOAKED 13
+#endif
+
 #define NUM_DESKTOPS 4
+
+#define HK_GO_BASE 0	  /* 0,2,4..  : alt+n   -> go to desktop n   */
+#define HK_MOVE_BASE 1  /* 1,3,5..  : ctrl+n  -> move window      */
+#define HK_QUIT (NUM_DESKTOPS * 2)
+#define HK_TOGGLE (NUM_DESKTOPS * 2 + 1)
 
 typedef struct {
 	HWND *windows;
@@ -28,18 +38,25 @@ typedef struct {
 typedef struct {
 	NOTIFYICONDATA nid;
 	HBITMAP hBitmap;
+	HBITMAP hMaskBitmap;
 	HFONT hFont;
 	HWND hwnd;
 	HDC mdc;
+	HDC maskdc;
 	unsigned bitmapWidth;
+	UINT taskbar_msg;
 } Trayicon;
 
 typedef struct {
 	unsigned current;
 	unsigned handle_hotkeys;
+	unsigned failed_hotkeys;
+	char hotkey_err[256];
 	Windows desktops[NUM_DESKTOPS];
 	Trayicon trayicon;
 } Virgo;
+
+static LRESULT CALLBACK virgo_wndproc(HWND, UINT, WPARAM, LPARAM);
 
 static void *stb__sbgrowf(void *arr, unsigned increment, unsigned itemsize)
 {
@@ -68,24 +85,93 @@ static void *stb__sbgrowf(void *arr, unsigned increment, unsigned itemsize)
 static HICON trayicon_draw(Trayicon *t, char *text, unsigned len)
 {
 	ICONINFO iconInfo;
-	HBITMAP hOldBitmap;
-	HFONT hOldFont;
+	HBITMAP hOldBitmap, hOldMask;
+	HFONT hOldFont, hOldBoldFont;
+	HBRUSH brush, oldBrush;
+	HPEN pen, oldPen;
+	unsigned w, r;
+	RECT rc;
+	w = t->bitmapWidth;
+	r = w / 5;
+	/* mask: opaque rounded square, transparent corners */
+	hOldMask = (HBITMAP)SelectObject(t->maskdc, t->hMaskBitmap);
+	rc.left = rc.top = 0;
+	rc.right = rc.bottom = w;
+	SetBkColor(t->maskdc, RGB(0, 0, 0));
+	SetTextColor(t->maskdc, RGB(255, 255, 255));
+	ExtTextOut(t->maskdc, 0, 0, ETO_OPAQUE, &rc, NULL, 0, NULL);
+	brush = CreateSolidBrush(RGB(0, 0, 0));
+	pen = CreatePen(PS_NULL, 0, 0);
+	oldBrush = (HBRUSH)SelectObject(t->maskdc, brush);
+	oldPen = (HPEN)SelectObject(t->maskdc, pen);
+	RoundRect(t->maskdc, 0, 0, w, w, r * 2, r * 2);
+	SelectObject(t->maskdc, oldBrush);
+	SelectObject(t->maskdc, oldPen);
+	DeleteObject(brush);
+	DeleteObject(pen);
+	SelectObject(t->maskdc, hOldMask);
+	/* color: windows accent blue rounded square on transparent background */
 	hOldBitmap = (HBITMAP)SelectObject(t->mdc, t->hBitmap);
+	SetBkMode(t->mdc, TRANSPARENT);
+	brush = CreateSolidBrush(RGB(0x00, 0x63, 0xB4));
+	pen = CreatePen(PS_NULL, 0, 0);
+	oldBrush = (HBRUSH)SelectObject(t->mdc, brush);
+	oldPen = (HPEN)SelectObject(t->mdc, pen);
+	RoundRect(t->mdc, 0, 0, w, w, r * 2, r * 2);
+	SelectObject(t->mdc, oldBrush);
+	SelectObject(t->mdc, oldPen);
+	DeleteObject(brush);
+	DeleteObject(pen);
 	hOldFont = (HFONT)SelectObject(t->mdc, t->hFont);
-	TextOut(t->mdc, t->bitmapWidth / 4, 0, text, len);
-	SelectObject(t->mdc, hOldBitmap);
+	/* bold white number, centered */
+	hOldBoldFont = (HFONT)SelectObject(t->mdc, CreateFont(-(int)(w * 2 / 3), 0,
+														 0, 0, FW_BOLD, 0, 0,
+														 0, 0, 0, 0, 0, 0,
+														 TEXT("Segoe UI")));
+	SetTextColor(t->mdc, RGB(255, 255, 255));
+	rc.left = 0;
+	rc.top = 0;
+	rc.right = w;
+	rc.bottom = w;
+	DrawText(t->mdc, text, len, &rc,
+			 DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+	DeleteObject(SelectObject(t->mdc, hOldBoldFont));
 	SelectObject(t->mdc, hOldFont);
+	SelectObject(t->mdc, hOldBitmap);
 	iconInfo.fIcon = TRUE;
 	iconInfo.xHotspot = iconInfo.yHotspot = 0;
-	iconInfo.hbmMask = iconInfo.hbmColor = t->hBitmap;
+	iconInfo.hbmMask = t->hMaskBitmap;
+	iconInfo.hbmColor = t->hBitmap;
 	return CreateIconIndirect(&iconInfo);
 }
 
-static void trayicon_init(Trayicon *t)
+static void trayicon_add(Trayicon *t)
+{
+	Shell_NotifyIcon(NIM_ADD, &t->nid);
+}
+
+static void trayicon_init(Virgo *v)
 {
 	HDC hdc;
-	t->hwnd =
-		CreateWindowA("STATIC", "virgo", 0, 0, 0, 0, 0, NULL, NULL, NULL, NULL);
+	WNDCLASSA wc;
+	Trayicon *t;
+	static char clsname[] = "virgotray";
+	t = &v->trayicon;
+	wc.style = 0;
+	wc.lpfnWndProc = virgo_wndproc;
+	wc.cbClsExtra = 0;
+	wc.cbWndExtra = 0;
+	wc.hInstance = GetModuleHandleA(NULL);
+	wc.hIcon = NULL;
+	wc.hCursor = NULL;
+	wc.hbrBackground = NULL;
+	wc.lpszMenuName = NULL;
+	wc.lpszClassName = clsname;
+	RegisterClassA(&wc);
+	t->taskbar_msg = RegisterWindowMessageA("TaskbarCreated");
+	t->hwnd = CreateWindowExA(0, clsname, "virgo", WS_OVERLAPPED, 0, 0, 0, 0,
+							  NULL, NULL, wc.hInstance, NULL);
+	SetWindowLongPtr(t->hwnd, GWLP_USERDATA, (LONG_PTR)v);
 	t->bitmapWidth = GetSystemMetrics(SM_CXSMICON);
 	t->nid.cbSize = sizeof(t->nid);
 	t->nid.hWnd = t->hwnd;
@@ -93,14 +179,16 @@ static void trayicon_init(Trayicon *t)
 	t->nid.uFlags = NIF_ICON;
 	hdc = GetDC(t->hwnd);
 	t->hBitmap = CreateCompatibleBitmap(hdc, t->bitmapWidth, t->bitmapWidth);
+	t->hMaskBitmap = CreateBitmap(t->bitmapWidth, t->bitmapWidth, 1, 1, NULL);
 	t->mdc = CreateCompatibleDC(hdc);
+	t->maskdc = CreateCompatibleDC(hdc);
 	ReleaseDC(t->hwnd, hdc);
 	SetBkColor(t->mdc, RGB(0x00, 0x00, 0x00));
 	SetTextColor(t->mdc, RGB(0x00, 0xFF, 0x00));
 	t->hFont = CreateFont(-MulDiv(11, GetDeviceCaps(t->mdc, LOGPIXELSY), 72), 0,
 						  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, TEXT("Arial"));
 	t->nid.hIcon = trayicon_draw(t, "1", 1);
-	Shell_NotifyIcon(NIM_ADD, &t->nid);
+	trayicon_add(t);
 }
 
 static void trayicon_set(Trayicon *t, unsigned number)
@@ -121,8 +209,10 @@ static void trayicon_deinit(Trayicon *t)
 	Shell_NotifyIcon(NIM_DELETE, &t->nid);
 	DestroyIcon(t->nid.hIcon);
 	DeleteObject(t->hBitmap);
+	DeleteObject(t->hMaskBitmap);
 	DeleteObject(t->hFont);
 	DeleteDC(t->mdc);
+	DeleteDC(t->maskdc);
 	DestroyWindow(t->hwnd);
 }
 
@@ -165,21 +255,79 @@ static void windows_del(Windows *wins, HWND hwnd)
 	}
 }
 
+static unsigned is_uwp_core_window(HWND hwnd)
+{
+	char cls[64];
+	if (!GetClassNameA(hwnd, cls, sizeof(cls))) {
+		return 0;
+	}
+	return lstrcmpiA(cls, "Windows.UI.Core.CoreWindow") == 0;
+}
+
 static unsigned is_valid_window(HWND hwnd)
 {
 	WINDOWINFO wi;
+	int cloaked;
+	if (GetWindow(hwnd, GW_OWNER) != NULL) {
+		return 0;
+	}
 	wi.cbSize = sizeof(wi);
-	GetWindowInfo(hwnd, &wi);
-	return (wi.dwStyle & WS_VISIBLE) && !(wi.dwExStyle & WS_EX_TOOLWINDOW);
+	if (!GetWindowInfo(hwnd, &wi)) {
+		return 0;
+	}
+	if (!(wi.dwStyle & WS_VISIBLE) || (wi.dwExStyle & WS_EX_TOOLWINDOW) ||
+		(wi.dwExStyle & WS_EX_NOACTIVATE)) {
+		return 0;
+	}
+	/* windows cloaked by dwm live on another native virtual desktop or are
+	   suspended uwp apps; leave them alone */
+	if (DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked,
+							  sizeof(cloaked)) == S_OK &&
+		cloaked != 0) {
+		return 0;
+	}
+	/* uwp host frame is the real top level window, its core window child
+	   follows automatically */
+	if (is_uwp_core_window(hwnd)) {
+		return 0;
+	}
+	return 1;
 }
 
-static void register_hotkey(unsigned id, unsigned mod, unsigned vk)
+static void hotkey_name(unsigned id, char *buf)
 {
-	if (!RegisterHotKey(NULL, id, mod, vk)) {
-		MessageBox(NULL, "could not register hotkey", "error",
-				   MB_ICONEXCLAMATION);
-		ExitProcess(1);
+	if (id < NUM_DESKTOPS * 2) {
+		wsprintfA(buf, "%s+%u ", (id % 2) ? "CTRL" : "ALT", id / 2 + 1);
+	} else if (id == HK_QUIT) {
+		lstrcpyA(buf, "ALT+CTRL+SHIFT+Q ");
+	} else {
+		lstrcpyA(buf, "ALT+CTRL+SHIFT+S ");
 	}
+}
+
+static void register_hotkey(Virgo *v, unsigned id, unsigned mod, unsigned vk)
+{
+	char name[32];
+	if (RegisterHotKey(NULL, id, mod, vk)) {
+		return;
+	}
+	v->failed_hotkeys++;
+	if (!v->hotkey_err[0]) {
+		lstrcpyA(v->hotkey_err,
+				 "could not register (in use by another program?):\n");
+	}
+	hotkey_name(id, name);
+	lstrcatA(v->hotkey_err, name);
+}
+
+static void virgo_report_hotkey_failures(Virgo *v)
+{
+	if (!v->failed_hotkeys) {
+		return;
+	}
+	MessageBox(NULL, v->hotkey_err, "virgo", MB_ICONEXCLAMATION);
+	v->failed_hotkeys = 0;
+	v->hotkey_err[0] = 0;
 }
 
 static BOOL enum_func(HWND hwnd, LPARAM lParam)
@@ -208,19 +356,21 @@ static void virgo_update(Virgo *v)
 	unsigned i, e;
 	Windows *desk;
 	HWND hwnd;
+	/* iterate backwards: windows_del shifts the tail, walking down keeps
+	   unvisited elements in place */
 	for (i = 0; i < NUM_DESKTOPS; i++) {
 		desk = &(v->desktops[i]);
-		for (e = 0; e < desk->count; e++) {
+		for (e = desk->count; e-- > 0;) {
 			hwnd = desk->windows[e];
-			if (!GetWindowThreadProcessId(desk->windows[e], NULL)) {
+			if (!GetWindowThreadProcessId(hwnd, NULL)) {
 				windows_del(desk, hwnd);
 			}
 		}
 	}
 	desk = &v->desktops[v->current];
-	for (i = 0; i < desk->count; i++) {
+	for (i = desk->count; i-- > 0;) {
 		hwnd = desk->windows[i];
-		if (!IsWindowVisible(hwnd)) {
+		if (!IsWindowVisible(hwnd) || !is_valid_window(hwnd)) {
 			windows_del(desk, hwnd);
 		}
 	}
@@ -233,8 +383,9 @@ static void virgo_toggle_hotkeys(Virgo *v)
 	v->handle_hotkeys = !v->handle_hotkeys;
 	if (v->handle_hotkeys) {
 		for (i = 0; i < NUM_DESKTOPS; i++) {
-			register_hotkey(i * 2, MOD_ALT | MOD_NOREPEAT, i + 1 + '0');
-			register_hotkey(i * 2 + 1, MOD_CONTROL | MOD_NOREPEAT, i + 1 + '0');
+			register_hotkey(v, i * 2, MOD_ALT | MOD_NOREPEAT, i + 1 + '0');
+			register_hotkey(v, i * 2 + 1, MOD_CONTROL | MOD_NOREPEAT,
+							i + 1 + '0');
 		}
 	} else {
 		for (i = 0; i < NUM_DESKTOPS; i++) {
@@ -242,6 +393,7 @@ static void virgo_toggle_hotkeys(Virgo *v)
 			UnregisterHotKey(NULL, i * 2 + 1);
 		}
 	}
+	virgo_report_hotkey_failures(v);
 }
 
 static void virgo_init(Virgo *v)
@@ -249,14 +401,14 @@ static void virgo_init(Virgo *v)
 	unsigned i;
 	v->handle_hotkeys = 1;
 	for (i = 0; i < NUM_DESKTOPS; i++) {
-		register_hotkey(i * 2, MOD_ALT | MOD_NOREPEAT, i + 1 + '0');
-		register_hotkey(i * 2 + 1, MOD_CONTROL | MOD_NOREPEAT, i + 1 + '0');
+		register_hotkey(v, i * 2, MOD_ALT | MOD_NOREPEAT, i + 1 + '0');
+		register_hotkey(v, i * 2 + 1, MOD_CONTROL | MOD_NOREPEAT, i + 1 + '0');
 	}
-	register_hotkey(i * 2, MOD_ALT | MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT,
+	register_hotkey(v, HK_QUIT, MOD_ALT | MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT,
 					'Q');
-	register_hotkey(i * 2 + 1, MOD_ALT | MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT,
-					'S');
-	trayicon_init(&v->trayicon);
+	register_hotkey(v, HK_TOGGLE,
+					MOD_ALT | MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, 'S');
+	trayicon_init(v);
 }
 
 static void virgo_deinit(Virgo *v)
@@ -297,20 +449,39 @@ static void virgo_go_to_desk(Virgo *v, unsigned desk)
 	trayicon_set(&v->trayicon, v->current + 1);
 }
 
+static LRESULT CALLBACK virgo_wndproc(HWND hwnd, UINT msg, WPARAM wParam,
+									  LPARAM lParam)
+{
+	Virgo *v;
+	v = (Virgo *)GetWindowLongPtr(hwnd, GWLP_USERDATA);
+	if (v && msg == v->trayicon.taskbar_msg) {
+		/* explorer restarted: re-add the tray icon */
+		trayicon_add(&v->trayicon);
+		return 0;
+	}
+	if (v && msg == WM_ENDSESSION && wParam) {
+		/* logoff/shutdown: unhide every window before we die */
+		virgo_deinit(v);
+		ExitProcess(0);
+	}
+	return DefWindowProc(hwnd, msg, wParam, lParam);
+}
+
 void __main(void) __asm__("__main");
 void __main(void)
 {
 	Virgo v = {0};
 	MSG msg;
 	virgo_init(&v);
-	while (GetMessage(&msg, NULL, 0, 0)) {
+	virgo_report_hotkey_failures(&v);
+	while (GetMessage(&msg, NULL, 0, 0) > 0) {
 		if (msg.message != WM_HOTKEY) {
 			continue;
 		}
-		if (msg.wParam == NUM_DESKTOPS * 2) {
+		if (msg.wParam == HK_QUIT) {
 			break;
 		}
-		if (msg.wParam == NUM_DESKTOPS * 2 + 1) {
+		if (msg.wParam == HK_TOGGLE) {
 			virgo_toggle_hotkeys(&v);
 		} else if (msg.wParam % 2 == 0) {
 			virgo_go_to_desk(&v, msg.wParam / 2);
