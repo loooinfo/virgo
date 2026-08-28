@@ -1,6 +1,27 @@
 1 ICON "virgo.ico"
 1 24 "manifest.xml"
 
+/* embedded icon packs (from enria/virgo-icon), selected via the tray menu;
+   ids follow ICON_RES_ID(pack, desk) in virgo.c: 200 + pack*10 + desk.
+   the embedded/ variants only carry 16+32px (all the tray ever loads),
+   which keeps the exe small */
+211 ICON "icons/embedded/number/1.ico"
+212 ICON "icons/embedded/number/2.ico"
+213 ICON "icons/embedded/number/3.ico"
+214 ICON "icons/embedded/number/4.ico"
+221 ICON "icons/embedded/number_bold/1.ico"
+222 ICON "icons/embedded/number_bold/2.ico"
+223 ICON "icons/embedded/number_bold/3.ico"
+224 ICON "icons/embedded/number_bold/4.ico"
+231 ICON "icons/embedded/circle_number/1.ico"
+232 ICON "icons/embedded/circle_number/2.ico"
+233 ICON "icons/embedded/circle_number/3.ico"
+234 ICON "icons/embedded/circle_number/4.ico"
+241 ICON "icons/embedded/function/1.ico"
+242 ICON "icons/embedded/function/2.ico"
+243 ICON "icons/embedded/function/3.ico"
+244 ICON "icons/embedded/function/4.ico"
+
 #include <winver.h>
 
 VS_VERSION_INFO VERSIONINFO

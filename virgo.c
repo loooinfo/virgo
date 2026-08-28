@@ -1,5 +1,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <winreg.h>
+#include <winnls.h>
 #include <shellapi.h>
 #include <dwmapi.h>
 
@@ -36,7 +38,6 @@
 #define WM_TRAYICON (WM_APP + 1)
 
 #define NUM_PINNED 9
-#define ICON_FILES_MAX 9 /* enough digits for NUM_DESKTOPS up to 9 */
 
 #define IDM_TRAY_DESK1 1001
 #define IDM_TRAY_DESK2 1002
@@ -46,6 +47,15 @@
 #define IDM_TRAY_TOGGLE 1010
 #define IDM_TRAY_PIN 1012
 #define IDM_TRAY_EXIT 1011
+#define IDM_TRAY_ICON_BASE 1020 /* 1020..1024: built-in + 4 packs */
+#define IDM_TRAY_LANG_EN 1030
+#define IDM_TRAY_LANG_CN 1031
+
+/* embedded icon pack resources (see virgo.rc), pack 1..4, desktop 1..4 */
+#define ICON_RES_ID(pack, desk) (200 + (pack) * 10 + (desk))
+
+#define ICON_PACK_DRAWN 0   /* icon drawn in code (built-in) */
+#define ICON_PACK_CUSTOM 5  /* 1.ico..NUM_DESKTOPS.ico from the exe directory */
 
 typedef struct {
 	HWND *windows;
@@ -60,7 +70,7 @@ typedef struct {
 	HDC mdc;
 	HDC maskdc;
 	unsigned bitmapWidth;
-	unsigned icon_is_custom; /* nid.hIcon currently points at custom_icons[] */
+	unsigned icon_is_custom; /* nid.hIcon is shared (embedded pack icon) */
 	UINT taskbar_msg;
 } Trayicon;
 
@@ -69,16 +79,59 @@ typedef struct {
 	unsigned previous;
 	unsigned handle_hotkeys;
 	unsigned failed_hotkeys;
-	char hotkey_err[256];
+	wchar_t hotkey_err[256];
+	unsigned icon_pack; /* 0 = drawn built-in, 1..4 = embedded packs */
+	unsigned lang;		/* 0 = english, 1 = chinese */
 	Windows desktops[NUM_DESKTOPS];
 	HWND focused[NUM_DESKTOPS];
 	HWND pinned[NUM_PINNED];
-	HICON custom_icons[ICON_FILES_MAX]; /* from 1.ico..N.ico, if present */
 	Trayicon trayicon;
 } Virgo;
 
 static LRESULT CALLBACK virgo_wndproc(HWND, UINT, WPARAM, LPARAM);
 static unsigned virgo_is_pinned(Virgo *, HWND);
+static void trayicon_set(Virgo *, unsigned);
+
+/* user visible strings, [0] english, [1] chinese (via the W apis) */
+enum {
+	MS_DESK, /* wsprintf format */
+	MS_PREV,
+	MS_PIN,
+	MS_PAUSE,
+	MS_RESUME,
+	MS_EXIT,
+	MS_ICONS,
+	MS_ICON0,
+	MS_ICON1,
+	MS_ICON2,
+	MS_ICON3,
+	MS_ICON4,
+	MS_ICON5,
+	MS_LANG,
+	MS_ERR_HOTKEY,
+	MS_PIN_LIMIT,
+	MS_COUNT
+};
+
+static const wchar_t *strings[MS_COUNT][2] = {
+	{L"Desktop %u", L"桌面 %u"},
+	{L"Previous desktop", L"上一个桌面"},
+	{L"Pin/unpin active window", L"钉住/取消钉住活动窗口"},
+	{L"Pause hotkeys", L"暂停快捷键"},
+	{L"Resume hotkeys", L"恢复快捷键"},
+	{L"Exit", L"退出"},
+	{L"Icons", L"图标"},
+	{L"Built-in", L"内置"},
+	{L"Number", L"数字"},
+	{L"Number Bold", L"粗体数字"},
+	{L"Circle Number", L"圆圈数字"},
+	{L"Function", L"功能"},
+	{L"Custom (1.ico..4.ico)", L"自定义 (1.ico..4.ico)"},
+	{L"Language", L"语言"},
+	{L"could not register (in use by another program?):",
+	 L"无法注册以下快捷键（可能已被其他程序占用）："},
+	{L"pinned windows limit reached", L"钉住窗口数量已达上限"},
+};
 
 static void *stb__sbgrowf(void *arr, unsigned increment, unsigned itemsize)
 {
@@ -173,28 +226,79 @@ static void trayicon_add(Trayicon *t)
 	Shell_NotifyIcon(NIM_ADD, &t->nid);
 }
 
-/* optional custom icons: load 1.ico..NUM_DESKTOPS.ico from the exe directory
-   (see enria/virgo-icon); missing files fall back to the drawn icon */
-static void trayicon_load_custom_icons(Virgo *v)
+/* icon for "number" on "pack": pack ICON_PACK_DRAWN returns NULL (the icon
+   is drawn in code), packs 1..4 are embedded resources (see virgo.rc), pack
+   ICON_PACK_CUSTOM loads 1.ico..NUM_DESKTOPS.ico from the exe directory
+   (see enria/virgo-icon); returns NULL when a custom ico file is missing */
+static HICON trayicon_get_icon(Virgo *v, unsigned pack, unsigned number)
 {
-	unsigned i;
 	char path[MAX_PATH];
 	char *cut;
 	unsigned len;
-	for (i = 0; i < NUM_DESKTOPS && i < ICON_FILES_MAX; i++) {
+	if (pack == ICON_PACK_DRAWN) {
+		return NULL; /* drawn by trayicon_set */
+	}
+	if (pack == ICON_PACK_CUSTOM) {
 		len = GetModuleFileNameA(NULL, path, MAX_PATH);
 		if (!len || len >= MAX_PATH - 8) {
-			return;
+			return NULL;
 		}
 		cut = path + len;
 		while (cut > path && *(cut - 1) != '\\') {
 			cut--;
 		}
-		wsprintfA(cut, "%u.ico", i + 1);
-		v->custom_icons[i] =
-			(HICON)LoadImageA(NULL, path, IMAGE_ICON, 0, 0,
-							  LR_LOADFROMFILE | LR_DEFAULTSIZE);
+		wsprintfA(cut, "%u.ico", number);
+		return (HICON)LoadImageA(NULL, path, IMAGE_ICON, 0, 0,
+								 LR_LOADFROMFILE | LR_DEFAULTSIZE);
 	}
+	return (HICON)LoadImageA(GetModuleHandleA(NULL),
+							 MAKEINTRESOURCEA(ICON_RES_ID(pack, number)),
+							 IMAGE_ICON, 0, 0, LR_DEFAULTSIZE);
+}
+
+/* switch the tray icon to "number" of the current pack; NULL from
+   trayicon_get_icon (built-in pack, or custom ico missing) means draw */
+static void trayicon_set(Virgo *v, unsigned number)
+{
+	Trayicon *t;
+	HICON icon;
+	char snumber[2];
+	t = &v->trayicon;
+	if (number > 9) {
+		return;
+	}
+	icon = trayicon_get_icon(v, v->icon_pack, number);
+	if (!icon) {
+		if (t->icon_is_custom) {
+			DestroyIcon(t->nid.hIcon);
+		}
+		snumber[0] = number + '0';
+		snumber[1] = 0;
+		t->nid.hIcon = trayicon_draw(t, snumber, 1);
+		t->icon_is_custom = 0;
+	} else {
+		if (!t->icon_is_custom) {
+			DestroyIcon(t->nid.hIcon);
+		}
+		t->nid.hIcon = icon;
+		t->icon_is_custom = 1;
+	}
+	Shell_NotifyIcon(NIM_MODIFY, &t->nid);
+}
+
+static void trayicon_deinit(Virgo *v)
+{
+	Trayicon *t;
+	t = &v->trayicon;
+	Shell_NotifyIcon(NIM_DELETE, &t->nid);
+	if (!t->icon_is_custom) {
+		DestroyIcon(t->nid.hIcon);
+	}
+	DeleteObject(t->hBitmap);
+	DeleteObject(t->hMaskBitmap);
+	DeleteDC(t->mdc);
+	DeleteDC(t->maskdc);
+	DestroyWindow(t->hwnd);
 }
 
 static void trayicon_init(Virgo *v)
@@ -233,59 +337,10 @@ static void trayicon_init(Virgo *v)
 	ReleaseDC(t->hwnd, hdc);
 	SetBkColor(t->mdc, RGB(0x00, 0x00, 0x00));
 	SetTextColor(t->mdc, RGB(0x00, 0xFF, 0x00));
-	t->nid.hIcon = trayicon_draw(t, "1", 1);
-	trayicon_load_custom_icons(v);
-	if (v->custom_icons[0]) {
-		DestroyIcon(t->nid.hIcon); /* drawn icon no longer needed */
-		t->nid.hIcon = v->custom_icons[0];
-		t->icon_is_custom = 1;
-	}
+	t->nid.hIcon = NULL;
+	t->icon_is_custom = 0; /* DestroyIcon(NULL) is a no-op, first set is safe */
 	trayicon_add(t);
-}
-
-static void trayicon_set(Virgo *v, unsigned number)
-{
-	Trayicon *t;
-	char snumber[2];
-	t = &v->trayicon;
-	if (number > 9) {
-		return;
-	}
-	if (number <= NUM_DESKTOPS && v->custom_icons[number - 1]) {
-		/* the drawn icon is owned by us; the custom icon is shared, so only
-		   the drawn one may be DestroyIcon'd here */
-		if (!t->icon_is_custom) {
-			DestroyIcon(t->nid.hIcon);
-		}
-		t->nid.hIcon = v->custom_icons[number - 1];
-		t->icon_is_custom = 1;
-		Shell_NotifyIcon(NIM_MODIFY, &t->nid);
-		return;
-	}
-	/* drawn path: only destroy when the current icon is actually ours */
-	if (!t->icon_is_custom) {
-		DestroyIcon(t->nid.hIcon);
-	}
-	snumber[0] = number + '0';
-	snumber[1] = 0;
-	t->nid.hIcon = trayicon_draw(t, snumber, 1);
-	t->icon_is_custom = 0;
-	Shell_NotifyIcon(NIM_MODIFY, &t->nid);
-}
-
-static void trayicon_deinit(Virgo *v)
-{
-	Trayicon *t;
-	t = &v->trayicon;
-	Shell_NotifyIcon(NIM_DELETE, &t->nid);
-	if (!t->icon_is_custom) {
-		DestroyIcon(t->nid.hIcon);
-	}
-	DeleteObject(t->hBitmap);
-	DeleteObject(t->hMaskBitmap);
-	DeleteDC(t->mdc);
-	DeleteDC(t->maskdc);
-	DestroyWindow(t->hwnd);
+	trayicon_set(v, 1);
 }
 
 static void windows_mod(Windows *wins, unsigned state)
@@ -388,38 +443,37 @@ static unsigned is_valid_window(HWND hwnd)
 	return 1;
 }
 
-static void hotkey_name(unsigned id, char *buf)
+static void hotkey_name(Virgo *v, unsigned id, wchar_t *buf)
 {
 	if (id < NUM_DESKTOPS * 2) {
-		wsprintfA(buf, "%s+%u ", (id % 2) ? "CTRL" : "ALT", id / 2 + 1);
+		wsprintfW(buf, L"%ls+%u ", (id % 2) ? L"CTRL" : L"ALT", id / 2 + 1);
 	} else if (id == HK_QUIT) {
-		lstrcpyA(buf, "ALT+CTRL+SHIFT+Q ");
+		lstrcpyW(buf, L"ALT+CTRL+SHIFT+Q ");
 	} else if (id == HK_PREVIOUS) {
-		lstrcpyA(buf, "ALT+BACKSPACE ");
+		lstrcpyW(buf, L"ALT+BACKSPACE ");
 	} else if (id == HK_PREV_DESK) {
-		lstrcpyA(buf, "ALT+LEFT ");
+		lstrcpyW(buf, L"ALT+LEFT ");
 	} else if (id == HK_NEXT_DESK) {
-		lstrcpyA(buf, "ALT+RIGHT ");
+		lstrcpyW(buf, L"ALT+RIGHT ");
 	} else if (id == HK_PIN) {
-		lstrcpyA(buf, "ALT+CTRL+SHIFT+T ");
+		lstrcpyW(buf, L"ALT+CTRL+SHIFT+T ");
 	} else {
-		lstrcpyA(buf, "ALT+CTRL+SHIFT+S ");
+		lstrcpyW(buf, L"ALT+CTRL+SHIFT+S ");
 	}
 }
 
 static void register_hotkey(Virgo *v, unsigned id, unsigned mod, unsigned vk)
 {
-	char name[32];
+	wchar_t name[32];
 	if (RegisterHotKey(NULL, id, mod, vk)) {
 		return;
 	}
 	v->failed_hotkeys++;
 	if (!v->hotkey_err[0]) {
-		lstrcpyA(v->hotkey_err,
-				 "could not register (in use by another program?):\n");
+		lstrcpyW(v->hotkey_err, strings[MS_ERR_HOTKEY][v->lang]);
 	}
-	hotkey_name(id, name);
-	lstrcatA(v->hotkey_err, name);
+	hotkey_name(v, id, name);
+	lstrcatW(v->hotkey_err, name);
 }
 
 static void virgo_report_hotkey_failures(Virgo *v)
@@ -427,7 +481,7 @@ static void virgo_report_hotkey_failures(Virgo *v)
 	if (!v->failed_hotkeys) {
 		return;
 	}
-	MessageBox(NULL, v->hotkey_err, "virgo", MB_ICONEXCLAMATION);
+	MessageBoxW(NULL, v->hotkey_err, L"virgo", MB_ICONEXCLAMATION);
 	v->failed_hotkeys = 0;
 	v->hotkey_err[0] = 0;
 }
@@ -529,7 +583,7 @@ static void virgo_toggle_pin(Virgo *v, HWND target)
 			return;
 		}
 	}
-	MessageBox(NULL, "pinned windows limit reached", "virgo",
+	MessageBoxW(NULL, strings[MS_PIN_LIMIT][v->lang], L"virgo",
 			   MB_ICONEXCLAMATION);
 }
 
@@ -569,10 +623,67 @@ static void virgo_toggle_hotkeys(Virgo *v)
 	virgo_report_hotkey_failures(v);
 }
 
+/* settings persist in the registry so icon pack and language survive
+   restarts; missing values fall back to defaults (chinese is picked when
+   the system ui language is chinese) */
+#define VIRGO_REG_KEY "Software\\virgo"
+
+static void virgo_load_settings(Virgo *v)
+{
+	HKEY key;
+	DWORD type;
+	DWORD data;
+	DWORD size;
+	LANGID langid;
+	v->icon_pack = 0;
+	langid = GetUserDefaultUILanguage();
+	v->lang = (PRIMARYLANGID(langid) == LANG_CHINESE) ? 1 : 0;
+	if (RegOpenKeyExA(HKEY_CURRENT_USER, VIRGO_REG_KEY, 0, KEY_QUERY_VALUE,
+					  &key) != ERROR_SUCCESS) {
+		return;
+	}
+	size = sizeof(data);
+	if (RegQueryValueExA(key, "icon_pack", NULL, &type, (BYTE *)&data,
+						 &size) == ERROR_SUCCESS &&
+		type == REG_DWORD && data <= ICON_PACK_CUSTOM) {
+		v->icon_pack = data;
+	}
+	size = sizeof(data);
+	if (RegQueryValueExA(key, "lang", NULL, &type, (BYTE *)&data, &size) ==
+			ERROR_SUCCESS &&
+		type == REG_DWORD && data <= 1) {
+		v->lang = data;
+	}
+	RegCloseKey(key);
+}
+
+static void virgo_save_settings(Virgo *v)
+{
+	HKEY key;
+	DWORD data;
+	if (RegCreateKeyExA(HKEY_CURRENT_USER, VIRGO_REG_KEY, 0, NULL, 0,
+						KEY_SET_VALUE, NULL, &key, NULL) != ERROR_SUCCESS) {
+		return;
+	}
+	data = v->icon_pack;
+	RegSetValueExA(key, "icon_pack", 0, REG_DWORD, (BYTE *)&data, sizeof(data));
+	data = v->lang;
+	RegSetValueExA(key, "lang", 0, REG_DWORD, (BYTE *)&data, sizeof(data));
+	RegCloseKey(key);
+}
+
+static void virgo_set_icon_pack(Virgo *v, unsigned pack)
+{
+	v->icon_pack = pack;
+	virgo_save_settings(v);
+	trayicon_set(v, v->current + 1);
+}
+
 static void virgo_init(Virgo *v)
 {
 	unsigned i;
 	v->handle_hotkeys = 1;
+	virgo_load_settings(v);
 	for (i = 0; i < NUM_DESKTOPS; i++) {
 		register_hotkey(v, i * 2, MOD_ALT | MOD_NOREPEAT, i + 1 + '0');
 		register_hotkey(v, i * 2 + 1, MOD_CONTROL | MOD_NOREPEAT, i + 1 + '0');
@@ -646,11 +757,13 @@ static void virgo_go_to_previous_desk(Virgo *v)
 static void trayicon_menu(Virgo *v)
 {
 	HMENU menu;
+	HMENU icons_menu;
+	HMENU lang_menu;
 	POINT pt;
 	unsigned i;
 	UINT command;
 	UINT flags;
-	char label[32];
+	wchar_t label[32];
 	HWND active; /* foreground window before the menu steals focus */
 
 	active = GetForegroundWindow();
@@ -659,31 +772,59 @@ static void trayicon_menu(Virgo *v)
 		return;
 	}
 	for (i = 0; i < NUM_DESKTOPS; i++) {
-		wsprintfA(label, "Desktop %u", i + 1);
+		wsprintfW(label, strings[MS_DESK][v->lang], i + 1);
 		flags = MF_STRING;
 		if (i == v->current) {
 			flags |= MF_CHECKED;
 		}
-		AppendMenuA(menu, flags, IDM_TRAY_DESK1 + i, label);
+		AppendMenuW(menu, flags, IDM_TRAY_DESK1 + i, label);
 	}
-	AppendMenuA(menu, MF_SEPARATOR, 0, NULL);
-	AppendMenuA(menu, MF_STRING, IDM_TRAY_PREVIOUS, "Previous desktop");
-	AppendMenuA(menu, MF_SEPARATOR, 0, NULL);
+	AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+	AppendMenuW(menu, MF_STRING, IDM_TRAY_PREVIOUS, strings[MS_PREV][v->lang]);
+	AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
 	{
 		unsigned pin_flags = MF_STRING;
 		if (active && virgo_is_pinned(v, window_root_owner(active))) {
 			pin_flags |= MF_CHECKED;
 		}
-		AppendMenuA(menu, pin_flags, IDM_TRAY_PIN, "Pin/unpin active window");
+		AppendMenuW(menu, pin_flags, IDM_TRAY_PIN, strings[MS_PIN][v->lang]);
 	}
-	AppendMenuA(menu, MF_SEPARATOR, 0, NULL);
+	AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
 	if (v->handle_hotkeys) {
-		AppendMenuA(menu, MF_STRING, IDM_TRAY_TOGGLE, "Pause hotkeys");
+		AppendMenuW(menu, MF_STRING, IDM_TRAY_TOGGLE,
+					strings[MS_PAUSE][v->lang]);
 	} else {
-		AppendMenuA(menu, MF_STRING, IDM_TRAY_TOGGLE, "Resume hotkeys");
+		AppendMenuW(menu, MF_STRING, IDM_TRAY_TOGGLE,
+					strings[MS_RESUME][v->lang]);
 	}
-	AppendMenuA(menu, MF_SEPARATOR, 0, NULL);
-	AppendMenuA(menu, MF_STRING, IDM_TRAY_EXIT, "Exit");
+	AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+
+	icons_menu = CreatePopupMenu();
+	AppendMenuW(icons_menu, MF_STRING, IDM_TRAY_ICON_BASE + ICON_PACK_DRAWN,
+				strings[MS_ICON0][v->lang]);
+	for (i = 1; i <= 4; i++) {
+		AppendMenuW(icons_menu, MF_STRING, IDM_TRAY_ICON_BASE + i,
+					strings[MS_ICON0 + i][v->lang]);
+	}
+	AppendMenuW(icons_menu, MF_STRING, IDM_TRAY_ICON_BASE + ICON_PACK_CUSTOM,
+				strings[MS_ICON5][v->lang]);
+	CheckMenuRadioItem(icons_menu, IDM_TRAY_ICON_BASE,
+					   IDM_TRAY_ICON_BASE + ICON_PACK_CUSTOM,
+					   IDM_TRAY_ICON_BASE + v->icon_pack, MF_BYCOMMAND);
+	AppendMenuW(menu, MF_POPUP, (UINT_PTR)icons_menu,
+				strings[MS_ICONS][v->lang]);
+
+	lang_menu = CreatePopupMenu();
+	AppendMenuW(lang_menu, MF_STRING, IDM_TRAY_LANG_EN, L"English");
+	AppendMenuW(lang_menu, MF_STRING, IDM_TRAY_LANG_CN, L"中文");
+	CheckMenuRadioItem(lang_menu, IDM_TRAY_LANG_EN, IDM_TRAY_LANG_CN,
+					   v->lang ? IDM_TRAY_LANG_CN : IDM_TRAY_LANG_EN,
+					   MF_BYCOMMAND);
+	AppendMenuW(menu, MF_POPUP, (UINT_PTR)lang_menu,
+				strings[MS_LANG][v->lang]);
+
+	AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+	AppendMenuW(menu, MF_STRING, IDM_TRAY_EXIT, strings[MS_EXIT][v->lang]);
 
 	GetCursorPos(&pt);
 	SetForegroundWindow(v->trayicon.hwnd);
@@ -701,6 +842,15 @@ static void trayicon_menu(Virgo *v)
 		virgo_toggle_pin(v, active);
 	} else if (command == IDM_TRAY_TOGGLE) {
 		virgo_toggle_hotkeys(v);
+	} else if (command >= IDM_TRAY_ICON_BASE &&
+			   command <= IDM_TRAY_ICON_BASE + ICON_PACK_CUSTOM) {
+		virgo_set_icon_pack(v, command - IDM_TRAY_ICON_BASE);
+	} else if (command == IDM_TRAY_LANG_EN && v->lang != 0) {
+		v->lang = 0;
+		virgo_save_settings(v);
+	} else if (command == IDM_TRAY_LANG_CN && v->lang != 1) {
+		v->lang = 1;
+		virgo_save_settings(v);
 	} else if (command == IDM_TRAY_EXIT) {
 		PostQuitMessage(0);
 	}

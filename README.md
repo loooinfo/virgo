@@ -25,10 +25,15 @@ Hotkeys:
 Since 1.6.0 virgo remembers the focused window of each desktop and restores
 it when you switch back. the focus is also remembered across alt+backspace.
 
-Custom tray icons: put 1.ico .. 4.ico (high resolution, any style you like)
-next to virgo.exe and they replace the drawn icons. ready-made packs are in
-the icons/ folder of this repository (from enria/virgo-icon). without the
-files virgo keeps drawing its built-in icons, so nothing else is needed.
+Custom tray icons: right-click the tray icon and pick a pack under
+"Icons" — four packs from [enria/virgo-icon](https://github.com/enria/virgo-icon)
+are built into the exe, plus "Custom" which loads 1.ico .. 4.ico (any style
+you like) from virgo.exe's folder; ready-made files for that are in the
+icons/ folder of this repository. if a custom ico is missing virgo falls
+back to its drawn icon. the choice is remembered across restarts.
+
+Language: the tray menu and messages can be switched between English and
+中文 under "Language" (also remembered; defaults to the system ui language).
 
 Windows 10/11 notes:
 - virgo does not use the undocumented virtual desktop api, so it keeps working
@@ -149,10 +154,14 @@ Windows 虚拟桌面管理器（Virgo）
 1.6.0 起 virgo 会记住每个桌面的焦点窗口，切回该桌面时自动恢复焦点；
 通过 alt+backspace 来回切换时同样有效。
 
-自定义托盘图标：把 1.ico .. 4.ico（高分辨率、任意风格）放到 virgo.exe 同目录
-下即可替换内置图标。本仓库 icons/ 目录附带 4 套现成的图标（来自
-enria/virgo-icon）。不放这些文件时 virgo 使用代码绘制的内置图标，无需其他
-配置。
+自定义托盘图标：右键点击托盘图标，在「图标」子菜单中选择即可——exe 内置
+4 套图标（来自 enria/virgo-icon），另有「自定义」选项会从 virgo.exe 同目录
+加载 1.ico .. 4.ico（任意风格）。仓库 icons/ 目录附带现成的图标文件可供
+使用；某个 ico 缺失时 virgo 回退到代码绘制的内置图标。图标选择会被记住，
+重启后依然生效。
+
+语言：托盘菜单和提示信息可在「语言」子菜单中切换 English / 中文（同样会
+记住；首次运行默认跟随系统 UI 语言）。
 
 Windows 10/11 注意事项：
 - virgo 不使用未公开的虚拟桌面 API，因此不会因 Windows 更新而失效。
