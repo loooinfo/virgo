@@ -2,7 +2,7 @@ virgo
 =====
 Virtual Desktop Manager for Windows
 
-Version 1.5.0
+Version 1.5.1
 
 Features:
 - resource friendly, exe is <20kb on disk and uses <1mb memory while running
@@ -19,14 +19,17 @@ Hotkeys:
 Windows 10/11 notes:
 - virgo does not use the undocumented virtual desktop api, so it keeps working
   across windows updates. it emulates 4 desktops by hiding/showing windows
-- windows on the native virtual desktops (win+ctrl+left/right) are detected
-  via dwm and left alone
+- windows that are currently cloaked by a native virtual desktop
+  (win+ctrl+left/right) are detected via dwm and left alone. avoid using both
+  desktop systems for the same windows, because virgo cannot determine a
+  window's native desktop after it becomes visible
 - uwp apps (settings, calculator, ...) are handled through their real
   top level window, they no longer get stuck or duplicated
 - if a hotkey is already taken by another program (input methods often grab
   ctrl+1..4) virgo shows one message listing the conflicts and keeps running
   with the remaining keys. it no longer exits
 - the tray icon comes back automatically after explorer crashes/restarts
+- right-click the tray icon to switch desktops, pause/resume hotkeys, or exit
 - on logoff/shutdown all hidden windows are restored first
 - known tradeoff: ctrl+1..4 is global, browsers will not switch tabs with it
   while virgo is running. use alt+ctrl+shift+s to pause virgo temporarily
@@ -42,6 +45,7 @@ Build (msys2 on windows):
 
 Cross compile from linux (mingw-w64):
 
-        make clean && make                                            # 32 bit
+        make clean && make CC=i686-w64-mingw32-gcc \
+             WINDRES=i686-w64-mingw32-windres                          # 32 bit
         make clean && make ARCH=64 CC=x86_64-w64-mingw32-gcc \
              WINDRES=x86_64-w64-mingw32-windres                       # 64 bit

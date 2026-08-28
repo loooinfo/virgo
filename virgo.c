@@ -4,7 +4,7 @@
 #include <dwmapi.h>
 
 #define sb_free(a) ((a) ? HeapFree(GetProcessHeap(), 0, stb__sbraw(a)), 0 : 0)
-#define sb_push(a, v) (stb__sbgrow(a, 1), (a)[stb__sbn(a)++] = (v))
+#define sb_push(a, v) (stb__sbmaybegrow(a, 1), (a)[stb__sbn(a)++] = (v))
 #define sb_count(a) ((a) ? stb__sbn(a) : 0)
 
 #define stb__sbraw(a) ((int *)(a)-2)
@@ -29,6 +29,14 @@
 #define HK_MOVE_BASE 1  /* 1,3,5..  : ctrl+n  -> move window      */
 #define HK_QUIT (NUM_DESKTOPS * 2)
 #define HK_TOGGLE (NUM_DESKTOPS * 2 + 1)
+#define WM_TRAYICON (WM_APP + 1)
+
+#define IDM_TRAY_DESK1 1001
+#define IDM_TRAY_DESK2 1002
+#define IDM_TRAY_DESK3 1003
+#define IDM_TRAY_DESK4 1004
+#define IDM_TRAY_TOGGLE 1010
+#define IDM_TRAY_EXIT 1011
 
 typedef struct {
 	HWND *windows;
@@ -97,7 +105,8 @@ static HICON trayicon_draw(Trayicon *t, char *text, unsigned len)
 	hOldMask = (HBITMAP)SelectObject(t->maskdc, t->hMaskBitmap);
 	rc.left = rc.top = 0;
 	rc.right = rc.bottom = w;
-	SetBkColor(t->maskdc, RGB(0, 0, 0));
+	/* ICONINFO uses mask bit 1 for transparent pixels. */
+	SetBkColor(t->maskdc, RGB(255, 255, 255));
 	SetTextColor(t->maskdc, RGB(255, 255, 255));
 	ExtTextOut(t->maskdc, 0, 0, ETO_OPAQUE, &rc, NULL, 0, NULL);
 	brush = CreateSolidBrush(RGB(0, 0, 0));
@@ -112,6 +121,8 @@ static HICON trayicon_draw(Trayicon *t, char *text, unsigned len)
 	SelectObject(t->maskdc, hOldMask);
 	/* color: windows accent blue rounded square on transparent background */
 	hOldBitmap = (HBITMAP)SelectObject(t->mdc, t->hBitmap);
+	SetBkColor(t->mdc, RGB(0, 0, 0));
+	ExtTextOut(t->mdc, 0, 0, ETO_OPAQUE, &rc, NULL, 0, NULL);
 	SetBkMode(t->mdc, TRANSPARENT);
 	brush = CreateSolidBrush(RGB(0x00, 0x63, 0xB4));
 	pen = CreatePen(PS_NULL, 0, 0);
@@ -176,7 +187,8 @@ static void trayicon_init(Virgo *v)
 	t->nid.cbSize = sizeof(t->nid);
 	t->nid.hWnd = t->hwnd;
 	t->nid.uID = 100;
-	t->nid.uFlags = NIF_ICON;
+	t->nid.uFlags = NIF_ICON | NIF_MESSAGE;
+	t->nid.uCallbackMessage = WM_TRAYICON;
 	hdc = GetDC(t->hwnd);
 	t->hBitmap = CreateCompatibleBitmap(hdc, t->bitmapWidth, t->bitmapWidth);
 	t->hMaskBitmap = CreateBitmap(t->bitmapWidth, t->bitmapWidth, 1, 1, NULL);
@@ -264,13 +276,17 @@ static unsigned is_uwp_core_window(HWND hwnd)
 	return lstrcmpiA(cls, "Windows.UI.Core.CoreWindow") == 0;
 }
 
+static HWND window_root_owner(HWND hwnd)
+{
+	HWND root;
+	root = GetAncestor(hwnd, GA_ROOTOWNER);
+	return root ? root : hwnd;
+}
+
 static unsigned is_valid_window(HWND hwnd)
 {
 	WINDOWINFO wi;
 	int cloaked;
-	if (GetWindow(hwnd, GW_OWNER) != NULL) {
-		return 0;
-	}
 	wi.cbSize = sizeof(wi);
 	if (!GetWindowInfo(hwnd, &wi)) {
 		return 0;
@@ -336,6 +352,8 @@ static BOOL enum_func(HWND hwnd, LPARAM lParam)
 	Virgo *v;
 	Windows *desk;
 	v = (Virgo *)lParam;
+	/* Manage each owned-window group by its root owner. */
+	hwnd = window_root_owner(hwnd);
 	if (!is_valid_window(hwnd)) {
 		return 1;
 	}
@@ -428,7 +446,7 @@ static void virgo_move_to_desk(Virgo *v, unsigned desk)
 		return;
 	}
 	virgo_update(v);
-	hwnd = GetForegroundWindow();
+	hwnd = window_root_owner(GetForegroundWindow());
 	if (!hwnd || !is_valid_window(hwnd)) {
 		return;
 	}
@@ -449,14 +467,66 @@ static void virgo_go_to_desk(Virgo *v, unsigned desk)
 	trayicon_set(&v->trayicon, v->current + 1);
 }
 
+static void trayicon_menu(Virgo *v)
+{
+	HMENU menu;
+	POINT pt;
+	unsigned i;
+	UINT command;
+	UINT flags;
+	char label[32];
+
+	menu = CreatePopupMenu();
+	if (!menu) {
+		return;
+	}
+	for (i = 0; i < NUM_DESKTOPS; i++) {
+		wsprintfA(label, "Desktop %u", i + 1);
+		flags = MF_STRING;
+		if (i == v->current) {
+			flags |= MF_CHECKED;
+		}
+		AppendMenuA(menu, flags, IDM_TRAY_DESK1 + i, label);
+	}
+	AppendMenuA(menu, MF_SEPARATOR, 0, NULL);
+	if (v->handle_hotkeys) {
+		AppendMenuA(menu, MF_STRING, IDM_TRAY_TOGGLE, "Pause hotkeys");
+	} else {
+		AppendMenuA(menu, MF_STRING, IDM_TRAY_TOGGLE, "Resume hotkeys");
+	}
+	AppendMenuA(menu, MF_SEPARATOR, 0, NULL);
+	AppendMenuA(menu, MF_STRING, IDM_TRAY_EXIT, "Exit");
+
+	GetCursorPos(&pt);
+	SetForegroundWindow(v->trayicon.hwnd);
+	command = TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD,
+							 pt.x, pt.y, 0, v->trayicon.hwnd, NULL);
+	DestroyMenu(menu);
+	/* Required for the menu to dismiss correctly when it has no selection. */
+	PostMessage(v->trayicon.hwnd, WM_NULL, 0, 0);
+
+	if (command >= IDM_TRAY_DESK1 && command <= IDM_TRAY_DESK4) {
+		virgo_go_to_desk(v, command - IDM_TRAY_DESK1);
+	} else if (command == IDM_TRAY_TOGGLE) {
+		virgo_toggle_hotkeys(v);
+	} else if (command == IDM_TRAY_EXIT) {
+		PostQuitMessage(0);
+	}
+}
+
 static LRESULT CALLBACK virgo_wndproc(HWND hwnd, UINT msg, WPARAM wParam,
-									  LPARAM lParam)
+										  LPARAM lParam)
 {
 	Virgo *v;
 	v = (Virgo *)GetWindowLongPtr(hwnd, GWLP_USERDATA);
 	if (v && msg == v->trayicon.taskbar_msg) {
 		/* explorer restarted: re-add the tray icon */
 		trayicon_add(&v->trayicon);
+		return 0;
+	}
+	if (v && msg == WM_TRAYICON &&
+		(lParam == WM_RBUTTONUP || lParam == WM_CONTEXTMENU)) {
+		trayicon_menu(v);
 		return 0;
 	}
 	if (v && msg == WM_ENDSESSION && wParam) {

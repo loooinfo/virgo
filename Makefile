@@ -13,21 +13,24 @@ else
 	WINDRES_ARCH=pe-i386
 endif
 NAME=virgo
-EXE=$(NAME).exe
+EXE=$(NAME)$(ARCH).exe
+OBJ=$(NAME)$(ARCH).o
+RES=$(NAME)$(ARCH).res
 
 .PHONY: all clean
 all: $(EXE)
-$(EXE): $(OBJS) $(NAME).res
-	$(CC) -o $(EXE) $(OBJS) $(NAME).res -m$(ARCH) $(LDFLAGS)
+$(EXE): $(OBJ) $(RES)
+	$(CC) -o $(EXE) $(OBJ) $(RES) -m$(ARCH) $(LDFLAGS)
 
-$(NAME).res: $(NAME).rc
-	$(WINDRES) -O coff -F $(WINDRES_ARCH) $(NAME).rc $(NAME).res
+$(RES): $(NAME).rc manifest.xml $(NAME).ico
+	$(WINDRES) -O coff -F $(WINDRES_ARCH) $(NAME).rc $(RES)
 	
-.c.o:
-	$(CC) -o $@ $(CFLAGS) -m$(ARCH) -c $<
+$(OBJ): $(SRCS)
+	$(CC) -o $@ $(CFLAGS) -m$(ARCH) -c $(SRCS)
 
 clean:
-	rm -f $(OBJS) $(EXE) $(NAME).res
+	rm -f $(NAME)32.o $(NAME)64.o $(NAME)32.res $(NAME)64.res \
+		$(NAME)32.exe $(NAME)64.exe $(NAME).o $(NAME).res $(NAME).exe
 	
 format:
 	astyle --mode=c --style=kr --indent=tab --pad-header --delete-empty-lines --align-pointer=name --max-code-length=80 virgo.c
