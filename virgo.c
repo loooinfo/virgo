@@ -82,6 +82,7 @@ typedef struct {
 	wchar_t hotkey_err[256];
 	unsigned icon_pack; /* 0 = drawn built-in, 1..4 = embedded packs */
 	unsigned lang;		/* 0 = english, 1 = chinese */
+	HWND last_foreground; /* tracked for the tray menu pin/unpin target */
 	Windows desktops[NUM_DESKTOPS];
 	HWND focused[NUM_DESKTOPS];
 	HWND pinned[NUM_PINNED];
@@ -91,6 +92,29 @@ typedef struct {
 static LRESULT CALLBACK virgo_wndproc(HWND, UINT, WPARAM, LPARAM);
 static unsigned virgo_is_pinned(Virgo *, HWND);
 static void trayicon_set(Virgo *, unsigned);
+static HWND window_root_owner(HWND);
+static unsigned is_valid_window(HWND);
+
+/* tracks the last valid foreground window so the tray menu can pin/unpin
+   it; when the user right-clicks the tray icon, taskbar/explorer takes
+   focus first and GetForegroundWindow() no longer sees the real window */
+static Virgo *virgo_instance; /* single instance, set in __main */
+
+static void CALLBACK foreground_hook(HWINEVENTHOOK hook, DWORD event,
+									 HWND hwnd, LONG idObject, LONG idChild,
+									 DWORD idThread, DWORD dwmsEventTime)
+{
+	HWND root;
+	if (!virgo_instance || event != EVENT_SYSTEM_FOREGROUND ||
+		idObject != OBJID_WINDOW || idChild != 0 || !hwnd) {
+		return;
+	}
+	root = window_root_owner(hwnd);
+	if (root && is_valid_window(root) &&
+		!virgo_is_pinned(virgo_instance, root)) {
+		virgo_instance->last_foreground = root;
+	}
+}
 
 /* user visible strings, [0] english, [1] chinese (via the W apis) */
 enum {
@@ -684,6 +708,9 @@ static void virgo_init(Virgo *v)
 	unsigned i;
 	v->handle_hotkeys = 1;
 	virgo_load_settings(v);
+	virgo_instance = v;
+	SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, NULL,
+					foreground_hook, 0, 0, WINEVENT_OUTOFCONTEXT);
 	for (i = 0; i < NUM_DESKTOPS; i++) {
 		register_hotkey(v, i * 2, MOD_ALT | MOD_NOREPEAT, i + 1 + '0');
 		register_hotkey(v, i * 2 + 1, MOD_CONTROL | MOD_NOREPEAT, i + 1 + '0');
@@ -764,9 +791,14 @@ static void trayicon_menu(Virgo *v)
 	UINT command;
 	UINT flags;
 	wchar_t label[32];
-	HWND active; /* foreground window before the menu steals focus */
+	HWND active; /* pin/unpin target: the last real foreground window */
 
-	active = GetForegroundWindow();
+	/* the tray click itself hands focus to explorer, so the foreground
+	   window we want is the one tracked by the hook */
+	active = v->last_foreground;
+	if (!active) {
+		active = GetForegroundWindow(); /* fallback: hook not fired yet */
+	}
 	menu = CreatePopupMenu();
 	if (!menu) {
 		return;
@@ -786,6 +818,9 @@ static void trayicon_menu(Virgo *v)
 		unsigned pin_flags = MF_STRING;
 		if (active && virgo_is_pinned(v, window_root_owner(active))) {
 			pin_flags |= MF_CHECKED;
+		}
+		if (!active) {
+			pin_flags |= MF_GRAYED; /* nothing to pin yet */
 		}
 		AppendMenuW(menu, pin_flags, IDM_TRAY_PIN, strings[MS_PIN][v->lang]);
 	}
@@ -887,7 +922,11 @@ void __main(void)
 	virgo_init(&v);
 	virgo_report_hotkey_failures(&v);
 	while (GetMessage(&msg, NULL, 0, 0) > 0) {
+		/* non-hotkey messages (win event hooks, posted messages) must be
+		   dispatched so their callbacks run */
 		if (msg.message != WM_HOTKEY) {
+			TranslateMessage(&msg);
+			DispatchMessage(&msg);
 			continue;
 		}
 		if (msg.wParam == HK_QUIT) {
