@@ -110,8 +110,9 @@ static void CALLBACK foreground_hook(HWINEVENTHOOK hook, DWORD event,
 		return;
 	}
 	root = window_root_owner(hwnd);
-	if (root && is_valid_window(root) &&
-		!virgo_is_pinned(virgo_instance, root)) {
+	/* pinned windows are tracked too, otherwise they could never be
+	   targeted for unpinning from the tray menu */
+	if (root && is_valid_window(root)) {
 		virgo_instance->last_foreground = root;
 	}
 }
