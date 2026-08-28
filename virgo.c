@@ -29,12 +29,14 @@
 #define HK_MOVE_BASE 1  /* 1,3,5..  : ctrl+n  -> move window      */
 #define HK_QUIT (NUM_DESKTOPS * 2)
 #define HK_TOGGLE (NUM_DESKTOPS * 2 + 1)
+#define HK_PREVIOUS (NUM_DESKTOPS * 2 + 2) /* alt+backspace -> previous desk */
 #define WM_TRAYICON (WM_APP + 1)
 
 #define IDM_TRAY_DESK1 1001
 #define IDM_TRAY_DESK2 1002
 #define IDM_TRAY_DESK3 1003
 #define IDM_TRAY_DESK4 1004
+#define IDM_TRAY_PREVIOUS 1009
 #define IDM_TRAY_TOGGLE 1010
 #define IDM_TRAY_EXIT 1011
 
@@ -57,10 +59,12 @@ typedef struct {
 
 typedef struct {
 	unsigned current;
+	unsigned previous;
 	unsigned handle_hotkeys;
 	unsigned failed_hotkeys;
 	char hotkey_err[256];
 	Windows desktops[NUM_DESKTOPS];
+	HWND focused[NUM_DESKTOPS];
 	Trayicon trayicon;
 } Virgo;
 
@@ -316,6 +320,8 @@ static void hotkey_name(unsigned id, char *buf)
 		wsprintfA(buf, "%s+%u ", (id % 2) ? "CTRL" : "ALT", id / 2 + 1);
 	} else if (id == HK_QUIT) {
 		lstrcpyA(buf, "ALT+CTRL+SHIFT+Q ");
+	} else if (id == HK_PREVIOUS) {
+		lstrcpyA(buf, "ALT+BACKSPACE ");
 	} else {
 		lstrcpyA(buf, "ALT+CTRL+SHIFT+S ");
 	}
@@ -426,6 +432,7 @@ static void virgo_init(Virgo *v)
 					'Q');
 	register_hotkey(v, HK_TOGGLE,
 					MOD_ALT | MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, 'S');
+	register_hotkey(v, HK_PREVIOUS, MOD_ALT | MOD_NOREPEAT, VK_BACK);
 	trayicon_init(v);
 }
 
@@ -457,14 +464,29 @@ static void virgo_move_to_desk(Virgo *v, unsigned desk)
 
 static void virgo_go_to_desk(Virgo *v, unsigned desk)
 {
+	HWND focus;
 	if (v->current == desk) {
 		return;
 	}
+	v->previous = v->current;
 	virgo_update(v);
+	/* remember focus on the way out, restore it on the way back */
+	focus = GetForegroundWindow();
+	if (focus && is_valid_window(window_root_owner(focus))) {
+		v->focused[v->current] = window_root_owner(focus);
+	}
 	windows_hide(&v->desktops[v->current]);
 	windows_show(&v->desktops[desk]);
 	v->current = desk;
+	if (v->focused[desk] && IsWindow(v->focused[desk])) {
+		SetForegroundWindow(v->focused[desk]);
+	}
 	trayicon_set(&v->trayicon, v->current + 1);
+}
+
+static void virgo_go_to_previous_desk(Virgo *v)
+{
+	virgo_go_to_desk(v, v->previous);
 }
 
 static void trayicon_menu(Virgo *v)
@@ -489,6 +511,8 @@ static void trayicon_menu(Virgo *v)
 		AppendMenuA(menu, flags, IDM_TRAY_DESK1 + i, label);
 	}
 	AppendMenuA(menu, MF_SEPARATOR, 0, NULL);
+	AppendMenuA(menu, MF_STRING, IDM_TRAY_PREVIOUS, "Previous desktop");
+	AppendMenuA(menu, MF_SEPARATOR, 0, NULL);
 	if (v->handle_hotkeys) {
 		AppendMenuA(menu, MF_STRING, IDM_TRAY_TOGGLE, "Pause hotkeys");
 	} else {
@@ -507,6 +531,8 @@ static void trayicon_menu(Virgo *v)
 
 	if (command >= IDM_TRAY_DESK1 && command <= IDM_TRAY_DESK4) {
 		virgo_go_to_desk(v, command - IDM_TRAY_DESK1);
+	} else if (command == IDM_TRAY_PREVIOUS) {
+		virgo_go_to_previous_desk(v);
 	} else if (command == IDM_TRAY_TOGGLE) {
 		virgo_toggle_hotkeys(v);
 	} else if (command == IDM_TRAY_EXIT) {
@@ -553,6 +579,8 @@ void __main(void)
 		}
 		if (msg.wParam == HK_TOGGLE) {
 			virgo_toggle_hotkeys(&v);
+		} else if (msg.wParam == HK_PREVIOUS) {
+			virgo_go_to_previous_desk(&v);
 		} else if (msg.wParam % 2 == 0) {
 			virgo_go_to_desk(&v, msg.wParam / 2);
 		} else {

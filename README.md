@@ -2,7 +2,7 @@ virgo
 =====
 Virtual Desktop Manager for Windows
 
-Version 1.5.1
+Version 1.6.0
 
 [Download here](https://github.com/loooinfo/virgo/releases/latest) — 中文说明见下方 / see the Chinese section below
 
@@ -15,8 +15,12 @@ Hotkeys:
 
         ALT + 1..4             -> changes to desktop 1..4
         CTRL + 1..4            -> moves active window to desktop 1..4
+        ALT + BACKSPACE        -> switches back to the previous desktop
         ALT + CTRL + SHIFT + Q -> exits the program
         ALT + CTRL + SHIFT + S -> starts/stops handling of other hotkeys
+
+Since 1.6.0 virgo remembers the focused window of each desktop and restores
+it when you switch back. the focus is also remembered across alt+backspace.
 
 Windows 10/11 notes:
 - virgo does not use the undocumented virtual desktop api, so it keeps working
@@ -84,7 +88,7 @@ The executable grew from <10kb (upstream) to <20kb as a result.
 ========
 Windows 虚拟桌面管理器（Virgo）
 
-当前版本 1.5.1
+当前版本 1.6.0
 
 [点此下载](https://github.com/loooinfo/virgo/releases/latest)
 
@@ -97,8 +101,12 @@ Windows 虚拟桌面管理器（Virgo）
 
         ALT + 1..4             -> 切换到桌面 1..4
         CTRL + 1..4            -> 将当前活动窗口移动到桌面 1..4
+        ALT + BACKSPACE        -> 切回上一个桌面
         ALT + CTRL + SHIFT + Q -> 退出程序
         ALT + CTRL + SHIFT + S -> 启用/停用上述快捷键
+
+1.6.0 起 virgo 会记住每个桌面的焦点窗口，切回该桌面时自动恢复焦点；
+通过 alt+backspace 来回切换时同样有效。
 
 Windows 10/11 注意事项：
 - virgo 不使用未公开的虚拟桌面 API，因此不会因 Windows 更新而失效。
