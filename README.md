@@ -5,7 +5,7 @@ Virtual Desktop Manager for Windows — 虚拟桌面管理器
 
 [Download / 下载](https://github.com/loooinfo/virgo/releases/latest) · [中文说明](#中文说明)
 
-Version 1.8.1
+Version 1.8.2
 
 A tiny, fast virtual desktop manager. virgo emulates 4 desktops by
 hiding/showing windows — no undocumented APIs, so it keeps working across
