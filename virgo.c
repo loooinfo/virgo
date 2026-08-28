@@ -139,12 +139,13 @@ enum {
 };
 
 static const wchar_t *strings[MS_COUNT][2] = {
-	{L"Desktop %u", L"桌面 %u"},
-	{L"Previous desktop", L"上一个桌面"},
-	{L"Pin/unpin active window", L"钉住/取消钉住活动窗口"},
-	{L"Pause hotkeys", L"暂停快捷键"},
-	{L"Resume hotkeys", L"恢复快捷键"},
-	{L"Exit", L"退出"},
+	{L"Desktop %u\tALT+%u", L"桌面 %u\tALT+%u"},
+	{L"Previous desktop\tALT+BACKSPACE", L"上一个桌面\tALT+BACKSPACE"},
+	{L"Pin/unpin active window\tALT+CTRL+SHIFT+T",
+	 L"钉住/取消钉住活动窗口\tALT+CTRL+SHIFT+T"},
+	{L"Pause hotkeys\tALT+CTRL+SHIFT+S", L"暂停快捷键\tALT+CTRL+SHIFT+S"},
+	{L"Resume hotkeys\tALT+CTRL+SHIFT+S", L"恢复快捷键\tALT+CTRL+SHIFT+S"},
+	{L"Exit\tALT+CTRL+SHIFT+Q", L"退出\tALT+CTRL+SHIFT+Q"},
 	{L"Icons", L"图标"},
 	{L"Built-in", L"内置"},
 	{L"Number", L"数字"},
@@ -805,7 +806,7 @@ static void trayicon_menu(Virgo *v)
 		return;
 	}
 	for (i = 0; i < NUM_DESKTOPS; i++) {
-		wsprintfW(label, strings[MS_DESK][v->lang], i + 1);
+		wsprintfW(label, strings[MS_DESK][v->lang], i + 1, i + 1);
 		flags = MF_STRING;
 		if (i == v->current) {
 			flags |= MF_CHECKED;
