@@ -56,7 +56,6 @@ typedef struct {
 	NOTIFYICONDATA nid;
 	HBITMAP hBitmap;
 	HBITMAP hMaskBitmap;
-	HFONT hFont;
 	HWND hwnd;
 	HDC mdc;
 	HDC maskdc;
@@ -109,7 +108,7 @@ static HICON trayicon_draw(Trayicon *t, char *text, unsigned len)
 {
 	ICONINFO iconInfo;
 	HBITMAP hOldBitmap, hOldMask;
-	HFONT hOldFont, hOldBoldFont;
+	HFONT hOldBoldFont;
 	HBRUSH brush, oldBrush;
 	HPEN pen, oldPen;
 	unsigned w, r;
@@ -148,7 +147,6 @@ static HICON trayicon_draw(Trayicon *t, char *text, unsigned len)
 	SelectObject(t->mdc, oldPen);
 	DeleteObject(brush);
 	DeleteObject(pen);
-	hOldFont = (HFONT)SelectObject(t->mdc, t->hFont);
 	/* bold white number, centered */
 	hOldBoldFont = (HFONT)SelectObject(t->mdc, CreateFont(-(int)(w * 2 / 3), 0,
 														 0, 0, FW_BOLD, 0, 0,
@@ -162,7 +160,6 @@ static HICON trayicon_draw(Trayicon *t, char *text, unsigned len)
 	DrawText(t->mdc, text, len, &rc,
 			 DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 	DeleteObject(SelectObject(t->mdc, hOldBoldFont));
-	SelectObject(t->mdc, hOldFont);
 	SelectObject(t->mdc, hOldBitmap);
 	iconInfo.fIcon = TRUE;
 	iconInfo.xHotspot = iconInfo.yHotspot = 0;
@@ -236,8 +233,6 @@ static void trayicon_init(Virgo *v)
 	ReleaseDC(t->hwnd, hdc);
 	SetBkColor(t->mdc, RGB(0x00, 0x00, 0x00));
 	SetTextColor(t->mdc, RGB(0x00, 0xFF, 0x00));
-	t->hFont = CreateFont(-MulDiv(11, GetDeviceCaps(t->mdc, LOGPIXELSY), 72), 0,
-						  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, TEXT("Arial"));
 	t->nid.hIcon = trayicon_draw(t, "1", 1);
 	trayicon_load_custom_icons(v);
 	if (v->custom_icons[0]) {
@@ -257,13 +252,11 @@ static void trayicon_set(Virgo *v, unsigned number)
 		return;
 	}
 	if (number <= NUM_DESKTOPS && v->custom_icons[number - 1]) {
-		if (t->icon_is_custom) {
-			Shell_NotifyIcon(NIM_MODIFY, &t->nid);
-			return;
+		/* the drawn icon is owned by us; the custom icon is shared, so only
+		   the drawn one may be DestroyIcon'd here */
+		if (!t->icon_is_custom) {
+			DestroyIcon(t->nid.hIcon);
 		}
-		/* drawn icon is owned by us; the custom icon is shared, so never
-		   DestroyIcon it when leaving the custom path */
-		DestroyIcon(t->nid.hIcon);
 		t->nid.hIcon = v->custom_icons[number - 1];
 		t->icon_is_custom = 1;
 		Shell_NotifyIcon(NIM_MODIFY, &t->nid);
@@ -290,7 +283,6 @@ static void trayicon_deinit(Virgo *v)
 	}
 	DeleteObject(t->hBitmap);
 	DeleteObject(t->hMaskBitmap);
-	DeleteObject(t->hFont);
 	DeleteDC(t->mdc);
 	DeleteDC(t->maskdc);
 	DestroyWindow(t->hwnd);
@@ -529,7 +521,8 @@ static void virgo_toggle_pin(Virgo *v, HWND target)
 	}
 	for (i = 0; i < NUM_PINNED; i++) {
 		if (!v->pinned[i]) {
-			virgo_update(v);
+			/* it lives on every desktop from now on, so keep it out of the
+			   desktop lists (enum_func skips pinned windows from here on) */
 			windows_del(&v->desktops[v->current], hwnd);
 			v->pinned[i] = hwnd;
 			ShowWindow(hwnd, SW_SHOW);
@@ -540,22 +533,39 @@ static void virgo_toggle_pin(Virgo *v, HWND target)
 			   MB_ICONEXCLAMATION);
 }
 
-static void virgo_toggle_hotkeys(Virgo *v)
+/* hotkeys that pause/resume switches: everything except HK_TOGGLE and
+   HK_QUIT, which stay registered so virgo can always be resumed or exited */
+static void hotkeys_pause(Virgo *v, unsigned pause)
 {
 	unsigned i;
-	v->handle_hotkeys = !v->handle_hotkeys;
-	if (v->handle_hotkeys) {
-		for (i = 0; i < NUM_DESKTOPS; i++) {
+	for (i = 0; i < NUM_DESKTOPS; i++) {
+		if (pause) {
+			UnregisterHotKey(NULL, i * 2);
+			UnregisterHotKey(NULL, i * 2 + 1);
+		} else {
 			register_hotkey(v, i * 2, MOD_ALT | MOD_NOREPEAT, i + 1 + '0');
 			register_hotkey(v, i * 2 + 1, MOD_CONTROL | MOD_NOREPEAT,
 							i + 1 + '0');
 		}
-	} else {
-		for (i = 0; i < NUM_DESKTOPS; i++) {
-			UnregisterHotKey(NULL, i * 2);
-			UnregisterHotKey(NULL, i * 2 + 1);
-		}
 	}
+	if (pause) {
+		UnregisterHotKey(NULL, HK_PREVIOUS);
+		UnregisterHotKey(NULL, HK_PREV_DESK);
+		UnregisterHotKey(NULL, HK_NEXT_DESK);
+		UnregisterHotKey(NULL, HK_PIN);
+	} else {
+		register_hotkey(v, HK_PREVIOUS, MOD_ALT | MOD_NOREPEAT, VK_BACK);
+		register_hotkey(v, HK_PREV_DESK, MOD_ALT | MOD_NOREPEAT, VK_LEFT);
+		register_hotkey(v, HK_NEXT_DESK, MOD_ALT | MOD_NOREPEAT, VK_RIGHT);
+		register_hotkey(v, HK_PIN,
+						MOD_ALT | MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, 'T');
+	}
+}
+
+static void virgo_toggle_hotkeys(Virgo *v)
+{
+	v->handle_hotkeys = !v->handle_hotkeys;
+	hotkeys_pause(v, !v->handle_hotkeys);
 	virgo_report_hotkey_failures(v);
 }
 
