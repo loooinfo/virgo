@@ -2,7 +2,7 @@ virgo
 =====
 Virtual Desktop Manager for Windows
 
-Version 1.7.1
+Version 1.7.2
 
 [Download here](https://github.com/loooinfo/virgo/releases/latest) — 中文说明见下方 / see the Chinese section below
 
@@ -126,7 +126,7 @@ other forks of the same upstream project — thanks to their authors:
 ========
 Windows 虚拟桌面管理器（Virgo）
 
-当前版本 1.7.1
+当前版本 1.7.2
 
 [点此下载](https://github.com/loooinfo/virgo/releases/latest)
 

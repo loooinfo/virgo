@@ -518,8 +518,10 @@ static void virgo_toggle_pin(Virgo *v, HWND target)
 	}
 	for (i = 0; i < NUM_PINNED; i++) {
 		if (v->pinned[i] == hwnd) {
+			/* unpinned: the window was kept out of every desktop list while
+			   pinned (enum_func skips pinned windows), so put it back on the
+			   current desktop */
 			v->pinned[i] = NULL;
-			windows_del(&v->desktops[v->current], hwnd);
 			windows_add(&v->desktops[v->current], hwnd);
 			ShowWindow(hwnd, SW_SHOW);
 			return;
@@ -657,7 +659,13 @@ static void trayicon_menu(Virgo *v)
 	AppendMenuA(menu, MF_SEPARATOR, 0, NULL);
 	AppendMenuA(menu, MF_STRING, IDM_TRAY_PREVIOUS, "Previous desktop");
 	AppendMenuA(menu, MF_SEPARATOR, 0, NULL);
-	AppendMenuA(menu, MF_STRING, IDM_TRAY_PIN, "Pin/unpin active window");
+	{
+		unsigned pin_flags = MF_STRING;
+		if (active && virgo_is_pinned(v, window_root_owner(active))) {
+			pin_flags |= MF_CHECKED;
+		}
+		AppendMenuA(menu, pin_flags, IDM_TRAY_PIN, "Pin/unpin active window");
+	}
 	AppendMenuA(menu, MF_SEPARATOR, 0, NULL);
 	if (v->handle_hotkeys) {
 		AppendMenuA(menu, MF_STRING, IDM_TRAY_TOGGLE, "Pause hotkeys");
