@@ -2,7 +2,7 @@ virgo
 =====
 Virtual Desktop Manager for Windows
 
-Version 1.7.0
+Version 1.7.1
 
 [Download here](https://github.com/loooinfo/virgo/releases/latest) — 中文说明见下方 / see the Chinese section below
 
@@ -46,7 +46,8 @@ Windows 10/11 notes:
 - right-click the tray icon to switch desktops, pause/resume hotkeys, or exit
 - on logoff/shutdown all hidden windows are restored first
 - known tradeoff: ctrl+1..4 is global, browsers will not switch tabs with it
-  while virgo is running. use alt+ctrl+shift+s to pause virgo temporarily
+  while virgo is running. the same applies to alt+left/alt+right (they shadow
+  browser back/forward). use alt+ctrl+shift+s to pause virgo temporarily
 - exiting via alt+ctrl+shift+q restores all windows; killing the process from
   task manager does not (hidden windows stay hidden until logoff/reboot)
 
@@ -125,7 +126,7 @@ other forks of the same upstream project — thanks to their authors:
 ========
 Windows 虚拟桌面管理器（Virgo）
 
-当前版本 1.7.0
+当前版本 1.7.1
 
 [点此下载](https://github.com/loooinfo/virgo/releases/latest)
 
@@ -167,7 +168,8 @@ Windows 10/11 注意事项：
 - 右键点击托盘图标可以切换桌面、暂停/恢复快捷键或退出
 - 注销/关机时会先恢复所有被隐藏的窗口
 - 已知取舍：ctrl+1..4 是全局快捷键，virgo 运行期间浏览器将无法用它切换
-  标签页。可以用 alt+ctrl+shift+s 暂时暂停 virgo
+  标签页；alt+left / alt+right 同理会屏蔽浏览器的前进/后退。可以用
+  alt+ctrl+shift+s 暂时暂停 virgo
 - 通过 alt+ctrl+shift+q 退出会恢复所有窗口；在任务管理器中直接结束进程则
   不会（被隐藏的窗口会一直隐藏到注销/重启）
 

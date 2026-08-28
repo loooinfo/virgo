@@ -61,6 +61,7 @@ typedef struct {
 	HDC mdc;
 	HDC maskdc;
 	unsigned bitmapWidth;
+	unsigned icon_is_custom; /* nid.hIcon currently points at custom_icons[] */
 	UINT taskbar_msg;
 } Trayicon;
 
@@ -239,6 +240,11 @@ static void trayicon_init(Virgo *v)
 						  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, TEXT("Arial"));
 	t->nid.hIcon = trayicon_draw(t, "1", 1);
 	trayicon_load_custom_icons(v);
+	if (v->custom_icons[0]) {
+		DestroyIcon(t->nid.hIcon); /* drawn icon no longer needed */
+		t->nid.hIcon = v->custom_icons[0];
+		t->icon_is_custom = 1;
+	}
 	trayicon_add(t);
 }
 
@@ -251,22 +257,37 @@ static void trayicon_set(Virgo *v, unsigned number)
 		return;
 	}
 	if (number <= NUM_DESKTOPS && v->custom_icons[number - 1]) {
+		if (t->icon_is_custom) {
+			Shell_NotifyIcon(NIM_MODIFY, &t->nid);
+			return;
+		}
+		/* drawn icon is owned by us; the custom icon is shared, so never
+		   DestroyIcon it when leaving the custom path */
 		DestroyIcon(t->nid.hIcon);
 		t->nid.hIcon = v->custom_icons[number - 1];
+		t->icon_is_custom = 1;
 		Shell_NotifyIcon(NIM_MODIFY, &t->nid);
 		return;
 	}
+	/* drawn path: only destroy when the current icon is actually ours */
+	if (!t->icon_is_custom) {
+		DestroyIcon(t->nid.hIcon);
+	}
 	snumber[0] = number + '0';
 	snumber[1] = 0;
-	DestroyIcon(t->nid.hIcon);
 	t->nid.hIcon = trayicon_draw(t, snumber, 1);
+	t->icon_is_custom = 0;
 	Shell_NotifyIcon(NIM_MODIFY, &t->nid);
 }
 
-static void trayicon_deinit(Trayicon *t)
+static void trayicon_deinit(Virgo *v)
 {
+	Trayicon *t;
+	t = &v->trayicon;
 	Shell_NotifyIcon(NIM_DELETE, &t->nid);
-	DestroyIcon(t->nid.hIcon);
+	if (!t->icon_is_custom) {
+		DestroyIcon(t->nid.hIcon);
+	}
 	DeleteObject(t->hBitmap);
 	DeleteObject(t->hMaskBitmap);
 	DeleteObject(t->hFont);
@@ -487,11 +508,11 @@ static unsigned virgo_is_pinned(Virgo *v, HWND hwnd)
 	return 0;
 }
 
-static void virgo_toggle_pin(Virgo *v)
+static void virgo_toggle_pin(Virgo *v, HWND target)
 {
 	HWND hwnd;
 	unsigned i;
-	hwnd = window_root_owner(GetForegroundWindow());
+	hwnd = target ? window_root_owner(target) : NULL;
 	if (!hwnd || !is_valid_window(hwnd)) {
 		return;
 	}
@@ -563,7 +584,7 @@ static void virgo_deinit(Virgo *v)
 		windows_show(&v->desktops[i]);
 		sb_free(v->desktops[i].windows);
 	}
-	trayicon_deinit(&v->trayicon);
+	trayicon_deinit(v);
 }
 
 static void virgo_move_to_desk(Virgo *v, unsigned desk)
@@ -574,8 +595,8 @@ static void virgo_move_to_desk(Virgo *v, unsigned desk)
 	}
 	virgo_update(v);
 	hwnd = window_root_owner(GetForegroundWindow());
-	if (!hwnd || !is_valid_window(hwnd)) {
-		return;
+	if (!hwnd || !is_valid_window(hwnd) || virgo_is_pinned(v, hwnd)) {
+		return; /* pinned windows live on every desktop, nothing to move */
 	}
 	windows_del(&v->desktops[v->current], hwnd);
 	windows_add(&v->desktops[desk], hwnd);
@@ -598,7 +619,8 @@ static void virgo_go_to_desk(Virgo *v, unsigned desk)
 	windows_hide_except_pinned(v, &v->desktops[v->current]);
 	windows_show_except_pinned(v, &v->desktops[desk]);
 	v->current = desk;
-	if (v->focused[desk] && IsWindow(v->focused[desk])) {
+	if (v->focused[desk] && IsWindow(v->focused[desk]) &&
+		IsWindowVisible(v->focused[desk])) {
 		SetForegroundWindow(v->focused[desk]);
 	}
 	trayicon_set(v, v->current + 1);
@@ -617,7 +639,9 @@ static void trayicon_menu(Virgo *v)
 	UINT command;
 	UINT flags;
 	char label[32];
+	HWND active; /* foreground window before the menu steals focus */
 
+	active = GetForegroundWindow();
 	menu = CreatePopupMenu();
 	if (!menu) {
 		return;
@@ -656,7 +680,7 @@ static void trayicon_menu(Virgo *v)
 	} else if (command == IDM_TRAY_PREVIOUS) {
 		virgo_go_to_previous_desk(v);
 	} else if (command == IDM_TRAY_PIN) {
-		virgo_toggle_pin(v);
+		virgo_toggle_pin(v, active);
 	} else if (command == IDM_TRAY_TOGGLE) {
 		virgo_toggle_hotkeys(v);
 	} else if (command == IDM_TRAY_EXIT) {
@@ -711,7 +735,7 @@ void __main(void)
 		} else if (msg.wParam == HK_NEXT_DESK) {
 			virgo_go_to_desk(&v, (v.current + 1) % NUM_DESKTOPS);
 		} else if (msg.wParam == HK_PIN) {
-			virgo_toggle_pin(&v);
+			virgo_toggle_pin(&v, GetForegroundWindow());
 		} else if (msg.wParam % 2 == 0) {
 			virgo_go_to_desk(&v, msg.wParam / 2);
 		} else {
