@@ -30,7 +30,13 @@
 #define HK_QUIT (NUM_DESKTOPS * 2)
 #define HK_TOGGLE (NUM_DESKTOPS * 2 + 1)
 #define HK_PREVIOUS (NUM_DESKTOPS * 2 + 2) /* alt+backspace -> previous desk */
+#define HK_PREV_DESK (NUM_DESKTOPS * 2 + 3) /* alt+left  -> desk - 1 */
+#define HK_NEXT_DESK (NUM_DESKTOPS * 2 + 4) /* alt+right -> desk + 1 */
+#define HK_PIN (NUM_DESKTOPS * 2 + 5)	   /* alt+ctrl+shift+T -> pin window */
 #define WM_TRAYICON (WM_APP + 1)
+
+#define NUM_PINNED 9
+#define ICON_FILES_MAX 9 /* enough digits for NUM_DESKTOPS up to 9 */
 
 #define IDM_TRAY_DESK1 1001
 #define IDM_TRAY_DESK2 1002
@@ -38,6 +44,7 @@
 #define IDM_TRAY_DESK4 1004
 #define IDM_TRAY_PREVIOUS 1009
 #define IDM_TRAY_TOGGLE 1010
+#define IDM_TRAY_PIN 1012
 #define IDM_TRAY_EXIT 1011
 
 typedef struct {
@@ -65,10 +72,13 @@ typedef struct {
 	char hotkey_err[256];
 	Windows desktops[NUM_DESKTOPS];
 	HWND focused[NUM_DESKTOPS];
+	HWND pinned[NUM_PINNED];
+	HICON custom_icons[ICON_FILES_MAX]; /* from 1.ico..N.ico, if present */
 	Trayicon trayicon;
 } Virgo;
 
 static LRESULT CALLBACK virgo_wndproc(HWND, UINT, WPARAM, LPARAM);
+static unsigned virgo_is_pinned(Virgo *, HWND);
 
 static void *stb__sbgrowf(void *arr, unsigned increment, unsigned itemsize)
 {
@@ -165,6 +175,30 @@ static void trayicon_add(Trayicon *t)
 	Shell_NotifyIcon(NIM_ADD, &t->nid);
 }
 
+/* optional custom icons: load 1.ico..NUM_DESKTOPS.ico from the exe directory
+   (see enria/virgo-icon); missing files fall back to the drawn icon */
+static void trayicon_load_custom_icons(Virgo *v)
+{
+	unsigned i;
+	char path[MAX_PATH];
+	char *cut;
+	unsigned len;
+	for (i = 0; i < NUM_DESKTOPS && i < ICON_FILES_MAX; i++) {
+		len = GetModuleFileNameA(NULL, path, MAX_PATH);
+		if (!len || len >= MAX_PATH - 8) {
+			return;
+		}
+		cut = path + len;
+		while (cut > path && *(cut - 1) != '\\') {
+			cut--;
+		}
+		wsprintfA(cut, "%u.ico", i + 1);
+		v->custom_icons[i] =
+			(HICON)LoadImageA(NULL, path, IMAGE_ICON, 0, 0,
+							  LR_LOADFROMFILE | LR_DEFAULTSIZE);
+	}
+}
+
 static void trayicon_init(Virgo *v)
 {
 	HDC hdc;
@@ -204,13 +238,22 @@ static void trayicon_init(Virgo *v)
 	t->hFont = CreateFont(-MulDiv(11, GetDeviceCaps(t->mdc, LOGPIXELSY), 72), 0,
 						  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, TEXT("Arial"));
 	t->nid.hIcon = trayicon_draw(t, "1", 1);
+	trayicon_load_custom_icons(v);
 	trayicon_add(t);
 }
 
-static void trayicon_set(Trayicon *t, unsigned number)
+static void trayicon_set(Virgo *v, unsigned number)
 {
+	Trayicon *t;
 	char snumber[2];
+	t = &v->trayicon;
 	if (number > 9) {
+		return;
+	}
+	if (number <= NUM_DESKTOPS && v->custom_icons[number - 1]) {
+		DestroyIcon(t->nid.hIcon);
+		t->nid.hIcon = v->custom_icons[number - 1];
+		Shell_NotifyIcon(NIM_MODIFY, &t->nid);
 		return;
 	}
 	snumber[0] = number + '0';
@@ -242,7 +285,25 @@ static void windows_mod(Windows *wins, unsigned state)
 
 static void windows_show(Windows *wins) { windows_mod(wins, SW_SHOW); }
 
-static void windows_hide(Windows *wins) { windows_mod(wins, SW_HIDE); }
+static void windows_show_except_pinned(Virgo *v, Windows *wins)
+{
+	unsigned i;
+	for (i = 0; i < wins->count; i++) {
+		if (!virgo_is_pinned(v, wins->windows[i])) {
+			ShowWindow(wins->windows[i], SW_SHOW);
+		}
+	}
+}
+
+static void windows_hide_except_pinned(Virgo *v, Windows *wins)
+{
+	unsigned i;
+	for (i = 0; i < wins->count; i++) {
+		if (!virgo_is_pinned(v, wins->windows[i])) {
+			ShowWindow(wins->windows[i], SW_HIDE);
+		}
+	}
+}
 
 static void windows_add(Windows *wins, HWND hwnd)
 {
@@ -322,6 +383,12 @@ static void hotkey_name(unsigned id, char *buf)
 		lstrcpyA(buf, "ALT+CTRL+SHIFT+Q ");
 	} else if (id == HK_PREVIOUS) {
 		lstrcpyA(buf, "ALT+BACKSPACE ");
+	} else if (id == HK_PREV_DESK) {
+		lstrcpyA(buf, "ALT+LEFT ");
+	} else if (id == HK_NEXT_DESK) {
+		lstrcpyA(buf, "ALT+RIGHT ");
+	} else if (id == HK_PIN) {
+		lstrcpyA(buf, "ALT+CTRL+SHIFT+T ");
 	} else {
 		lstrcpyA(buf, "ALT+CTRL+SHIFT+S ");
 	}
@@ -360,7 +427,7 @@ static BOOL enum_func(HWND hwnd, LPARAM lParam)
 	v = (Virgo *)lParam;
 	/* Manage each owned-window group by its root owner. */
 	hwnd = window_root_owner(hwnd);
-	if (!is_valid_window(hwnd)) {
+	if (!is_valid_window(hwnd) || virgo_is_pinned(v, hwnd)) {
 		return 1;
 	}
 	for (i = 0; i < NUM_DESKTOPS; i++) {
@@ -399,6 +466,55 @@ static void virgo_update(Virgo *v)
 		}
 	}
 	EnumWindows((WNDENUMPROC)&enum_func, (LPARAM)v);
+	/* drop dead pinned windows */
+	for (i = 0; i < NUM_PINNED; i++) {
+		hwnd = v->pinned[i];
+		if (hwnd && !GetWindowThreadProcessId(hwnd, NULL)) {
+			v->pinned[i] = NULL;
+		}
+	}
+}
+
+/* pinned windows show on every desktop (adapted from kitty-panics/virgo) */
+static unsigned virgo_is_pinned(Virgo *v, HWND hwnd)
+{
+	unsigned i;
+	for (i = 0; i < NUM_PINNED; i++) {
+		if (v->pinned[i] == hwnd && hwnd) {
+			return 1;
+		}
+	}
+	return 0;
+}
+
+static void virgo_toggle_pin(Virgo *v)
+{
+	HWND hwnd;
+	unsigned i;
+	hwnd = window_root_owner(GetForegroundWindow());
+	if (!hwnd || !is_valid_window(hwnd)) {
+		return;
+	}
+	for (i = 0; i < NUM_PINNED; i++) {
+		if (v->pinned[i] == hwnd) {
+			v->pinned[i] = NULL;
+			windows_del(&v->desktops[v->current], hwnd);
+			windows_add(&v->desktops[v->current], hwnd);
+			ShowWindow(hwnd, SW_SHOW);
+			return;
+		}
+	}
+	for (i = 0; i < NUM_PINNED; i++) {
+		if (!v->pinned[i]) {
+			virgo_update(v);
+			windows_del(&v->desktops[v->current], hwnd);
+			v->pinned[i] = hwnd;
+			ShowWindow(hwnd, SW_SHOW);
+			return;
+		}
+	}
+	MessageBox(NULL, "pinned windows limit reached", "virgo",
+			   MB_ICONEXCLAMATION);
 }
 
 static void virgo_toggle_hotkeys(Virgo *v)
@@ -433,6 +549,10 @@ static void virgo_init(Virgo *v)
 	register_hotkey(v, HK_TOGGLE,
 					MOD_ALT | MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, 'S');
 	register_hotkey(v, HK_PREVIOUS, MOD_ALT | MOD_NOREPEAT, VK_BACK);
+	register_hotkey(v, HK_PREV_DESK, MOD_ALT | MOD_NOREPEAT, VK_LEFT);
+	register_hotkey(v, HK_NEXT_DESK, MOD_ALT | MOD_NOREPEAT, VK_RIGHT);
+	register_hotkey(v, HK_PIN,
+					MOD_ALT | MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, 'T');
 	trayicon_init(v);
 }
 
@@ -475,13 +595,13 @@ static void virgo_go_to_desk(Virgo *v, unsigned desk)
 	if (focus && is_valid_window(window_root_owner(focus))) {
 		v->focused[v->current] = window_root_owner(focus);
 	}
-	windows_hide(&v->desktops[v->current]);
-	windows_show(&v->desktops[desk]);
+	windows_hide_except_pinned(v, &v->desktops[v->current]);
+	windows_show_except_pinned(v, &v->desktops[desk]);
 	v->current = desk;
 	if (v->focused[desk] && IsWindow(v->focused[desk])) {
 		SetForegroundWindow(v->focused[desk]);
 	}
-	trayicon_set(&v->trayicon, v->current + 1);
+	trayicon_set(v, v->current + 1);
 }
 
 static void virgo_go_to_previous_desk(Virgo *v)
@@ -513,6 +633,8 @@ static void trayicon_menu(Virgo *v)
 	AppendMenuA(menu, MF_SEPARATOR, 0, NULL);
 	AppendMenuA(menu, MF_STRING, IDM_TRAY_PREVIOUS, "Previous desktop");
 	AppendMenuA(menu, MF_SEPARATOR, 0, NULL);
+	AppendMenuA(menu, MF_STRING, IDM_TRAY_PIN, "Pin/unpin active window");
+	AppendMenuA(menu, MF_SEPARATOR, 0, NULL);
 	if (v->handle_hotkeys) {
 		AppendMenuA(menu, MF_STRING, IDM_TRAY_TOGGLE, "Pause hotkeys");
 	} else {
@@ -533,6 +655,8 @@ static void trayicon_menu(Virgo *v)
 		virgo_go_to_desk(v, command - IDM_TRAY_DESK1);
 	} else if (command == IDM_TRAY_PREVIOUS) {
 		virgo_go_to_previous_desk(v);
+	} else if (command == IDM_TRAY_PIN) {
+		virgo_toggle_pin(v);
 	} else if (command == IDM_TRAY_TOGGLE) {
 		virgo_toggle_hotkeys(v);
 	} else if (command == IDM_TRAY_EXIT) {
@@ -581,6 +705,13 @@ void __main(void)
 			virgo_toggle_hotkeys(&v);
 		} else if (msg.wParam == HK_PREVIOUS) {
 			virgo_go_to_previous_desk(&v);
+		} else if (msg.wParam == HK_PREV_DESK) {
+			virgo_go_to_desk(&v,
+							 (v.current + NUM_DESKTOPS - 1) % NUM_DESKTOPS);
+		} else if (msg.wParam == HK_NEXT_DESK) {
+			virgo_go_to_desk(&v, (v.current + 1) % NUM_DESKTOPS);
+		} else if (msg.wParam == HK_PIN) {
+			virgo_toggle_pin(&v);
 		} else if (msg.wParam % 2 == 0) {
 			virgo_go_to_desk(&v, msg.wParam / 2);
 		} else {

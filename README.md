@@ -2,7 +2,7 @@ virgo
 =====
 Virtual Desktop Manager for Windows
 
-Version 1.6.0
+Version 1.7.0
 
 [Download here](https://github.com/loooinfo/virgo/releases/latest) — 中文说明见下方 / see the Chinese section below
 
@@ -16,11 +16,19 @@ Hotkeys:
         ALT + 1..4             -> changes to desktop 1..4
         CTRL + 1..4            -> moves active window to desktop 1..4
         ALT + BACKSPACE        -> switches back to the previous desktop
+        ALT + LEFT / ALT + RIGHT -> switches to the previous/next desktop
+        ALT + CTRL + SHIFT + T -> pins/unpins the active window (pinned
+                                  windows show on every desktop)
         ALT + CTRL + SHIFT + Q -> exits the program
         ALT + CTRL + SHIFT + S -> starts/stops handling of other hotkeys
 
 Since 1.6.0 virgo remembers the focused window of each desktop and restores
 it when you switch back. the focus is also remembered across alt+backspace.
+
+Custom tray icons: put 1.ico .. 4.ico (high resolution, any style you like)
+next to virgo.exe and they replace the drawn icons. ready-made packs are in
+the icons/ folder of this repository (from enria/virgo-icon). without the
+files virgo keeps drawing its built-in icons, so nothing else is needed.
 
 Windows 10/11 notes:
 - virgo does not use the undocumented virtual desktop api, so it keeps working
@@ -79,8 +87,37 @@ on modern Windows. This fork continues from upstream commit `17d7093` and adds:
 - **Windows manifest**: embedded for correct DPI behavior
 - **Toolchain**: builds with modern mingw-w64 from both Windows (msys2) and
   Linux (cross compile), `make clean` / `make ARCH=64` targets added
+- **CI releases**: a GitHub Actions workflow builds both exes on every
+  `v*.*.*` tag and attaches them to the release automatically
 
 The executable grew from <10kb (upstream) to <20kb as a result.
+
+### Where each feature comes from / Credits
+
+Besides the fixes developed in this fork, several features were adopted from
+other forks of the same upstream project — thanks to their authors:
+
+- **Per-desktop focus restore** (1.6.0) — adapted from
+  [jzhsiao/virgo](https://github.com/jzhsiao/virgo)
+  ("remember focused window when switching desktops"); the same idea was
+  merged in [kitty-panics/virgo](https://github.com/kitty-panics/virgo) (#20)
+  and [wwxiaoqi/virgo](https://github.com/wwxiaoqi/virgo)
+- **Alt+Backspace to switch back to the previous desktop** (1.6.0) —
+  adapted from [jzhsiao/virgo](https://github.com/jzhsiao/virgo)
+  ("support switch to previous windows")
+- **CI-built release artifacts** (1.6.0) — workflow shape inspired by
+  [FrancescElies/virgo](https://github.com/FrancescElies/virgo), rebuilt
+  around this project's mingw-w64 cross compile
+- **Custom .ico tray icons** (1.7.0) — mechanism from
+  [enria/virgo-icon](https://github.com/enria/virgo-icon); the icon packs in
+  `icons/` are from that repository
+- **Window pinning** (1.7.0) — adapted from
+  [kitty-panics/virgo](https://github.com/kitty-panics/virgo) (#21, also in
+  [wwxiaoqi/virgo](https://github.com/wwxiaoqi/virgo)); hotkey changed to
+  alt+ctrl+shift+T and integrated with the tray menu
+- **Alt+Left/Alt+Right to cycle adjacent desktops** (1.7.0) — adapted from
+  [wwxiaoqi/virgo](https://github.com/wwxiaoqi/virgo)
+  ("move the desktop left or right")
 
 ---
 
@@ -88,7 +125,7 @@ The executable grew from <10kb (upstream) to <20kb as a result.
 ========
 Windows 虚拟桌面管理器（Virgo）
 
-当前版本 1.6.0
+当前版本 1.7.0
 
 [点此下载](https://github.com/loooinfo/virgo/releases/latest)
 
@@ -102,11 +139,19 @@ Windows 虚拟桌面管理器（Virgo）
         ALT + 1..4             -> 切换到桌面 1..4
         CTRL + 1..4            -> 将当前活动窗口移动到桌面 1..4
         ALT + BACKSPACE        -> 切回上一个桌面
+        ALT + LEFT / ALT + RIGHT -> 切换到上一个/下一个桌面（循环）
+        ALT + CTRL + SHIFT + T -> 钉住/取消钉住当前活动窗口（被钉住的窗口
+                                  在所有桌面都显示）
         ALT + CTRL + SHIFT + Q -> 退出程序
         ALT + CTRL + SHIFT + S -> 启用/停用上述快捷键
 
 1.6.0 起 virgo 会记住每个桌面的焦点窗口，切回该桌面时自动恢复焦点；
 通过 alt+backspace 来回切换时同样有效。
+
+自定义托盘图标：把 1.ico .. 4.ico（高分辨率、任意风格）放到 virgo.exe 同目录
+下即可替换内置图标。本仓库 icons/ 目录附带 4 套现成的图标（来自
+enria/virgo-icon）。不放这些文件时 virgo 使用代码绘制的内置图标，无需其他
+配置。
 
 Windows 10/11 注意事项：
 - virgo 不使用未公开的虚拟桌面 API，因此不会因 Windows 更新而失效。
@@ -160,5 +205,34 @@ Windows 10/11 注意事项：
 - **Windows manifest**：嵌入 manifest 以获得正确的 DPI 表现
 - **工具链**：可在现代 mingw-w64 下编译，既支持 Windows（msys2）也支持
   Linux 交叉编译；新增 `make clean` 和 `make ARCH=64` 目标
+- **CI 发行版**：GitHub Actions 工作流在每次打 `v*.*.*` 标签时自动构建
+  32/64 位 exe 并附到发行版
 
 相应地，exe 体积从上游的 <10kb 增加到 <20kb。
+
+### 各功能的来源 / 致谢
+
+除本复刻自行开发的修复外，部分功能借鉴自同一上游项目的其他复刻，
+感谢这些作者：
+
+- **每桌面焦点记忆与恢复**（1.6.0）—— 改编自
+  [jzhsiao/virgo](https://github.com/jzhsiao/virgo)
+  （"remember focused window when switching desktops"）；
+  [kitty-panics/virgo](https://github.com/kitty-panics/virgo)（#20）和
+  [wwxiaoqi/virgo](https://github.com/wwxiaoqi/virgo) 也合并了同样的思路
+- **Alt+Backspace 切回上一个桌面**（1.6.0）—— 改编自
+  [jzhsiao/virgo](https://github.com/jzhsiao/virgo)
+  （"support switch to previous windows"）
+- **CI 自动构建发行版**（1.6.0）—— 工作流形式参考
+  [FrancescElies/virgo](https://github.com/FrancescElies/virgo)，
+  并按本项目的 mingw-w64 交叉编译流程重新实现
+- **自定义 .ico 托盘图标**（1.7.0）—— 机制来自
+  [enria/virgo-icon](https://github.com/enria/virgo-icon)；`icons/` 目录的
+  图标包即取自该仓库
+- **窗口钉住（pinning）**（1.7.0）—— 改编自
+  [kitty-panics/virgo](https://github.com/kitty-panics/virgo)（#21，
+  [wwxiaoqi/virgo](https://github.com/wwxiaoqi/virgo) 同样实现）；
+  快捷键改为 alt+ctrl+shift+T 并整合进托盘菜单
+- **Alt+Left / Alt+Right 循环切换相邻桌面**（1.7.0）—— 改编自
+  [wwxiaoqi/virgo](https://github.com/wwxiaoqi/virgo)
+  （"move the desktop left or right"）
