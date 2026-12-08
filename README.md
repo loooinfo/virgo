@@ -5,7 +5,7 @@ Virtual Desktop Manager for Windows — 虚拟桌面管理器
 
 [Download / 下载](https://github.com/loooinfo/virgo/releases/latest) · [中文说明](#中文说明)
 
-Version 1.8.3
+Version 1.8.4
 
 A tiny, fast virtual desktop manager. virgo emulates 4 desktops by
 hiding/showing windows — no undocumented APIs, so it keeps working across
@@ -64,6 +64,8 @@ Right-click the tray icon:
     folder; sample files are in the [icons/](icons/) folder of this
     repository. missing files fall back to the drawn icon
 - **Language** — English or 中文
+- **About virgo** — version, build architecture, basic features, project
+  links and MIT license information
 - **Exit** — restores all hidden windows
 
 Custom tray icons
@@ -77,6 +79,9 @@ remembered across restarts.
 Notes on Windows 10/11
 ----------------------
 
+- taskbars, desktop shell windows and embedded taskbar monitors (such as
+  [Argus](https://github.com/Ray-lea/Argus)) are excluded from desktop
+  switching; their visibility stays under the shell or monitor's control
 - windows cloaked by a native virtual desktop (win+ctrl+left/right) are
   detected via DWM and left alone. avoid using both desktop systems on the
   same windows: virgo cannot tell a window's native desktop once it becomes
@@ -159,6 +164,7 @@ Cross compile from Linux (mingw-w64):
     `4.ico`；现成文件见仓库 [icons/](icons/) 目录。文件缺失时回退到
     代码绘制的图标
 - **语言** —— English 或 中文
+- **关于 virgo** —— 版本号、程序架构、基本功能、项目链接和 MIT 许可证信息
 - **退出** —— 恢复所有被隐藏的窗口
 
 自定义托盘图标
@@ -171,6 +177,9 @@ Cross compile from Linux (mingw-w64):
 Windows 10/11 注意事项
 ----------------------
 
+- 任务栏、桌面外壳窗口及嵌入任务栏的监控组件（如
+  [Argus](https://github.com/Ray-lea/Argus)）不参与桌面切换，其显示状态由
+  系统外壳或监控程序管理
 - 被系统原生虚拟桌面（win+ctrl+左右方向键）遮挡（cloaked）的窗口会通过
   DWM 检测并放任不管。请不要对同一个窗口同时使用两套桌面系统：窗口变为
   可见后，virgo 无法判断它属于哪个原生桌面

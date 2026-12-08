@@ -1,0 +1,8 @@
+#ifndef VIRGO_VERSION_H
+#define VIRGO_VERSION_H
+
+#define VIRGO_VERSION_MAJOR 1
+#define VIRGO_VERSION_MINOR 8
+#define VIRGO_VERSION_PATCH 4
+#define VIRGO_VERSION "1.8.4"
+#endif

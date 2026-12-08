@@ -4,6 +4,7 @@
 #include <winnls.h>
 #include <shellapi.h>
 #include <dwmapi.h>
+#include "version.h"
 
 #define sb_free(a) ((a) ? HeapFree(GetProcessHeap(), 0, stb__sbraw(a)), 0 : 0)
 #define sb_push(a, v) (stb__sbmaybegrow(a, 1), (a)[stb__sbn(a)++] = (v))
@@ -46,6 +47,7 @@
 #define IDM_TRAY_PREVIOUS 1009
 #define IDM_TRAY_TOGGLE 1010
 #define IDM_TRAY_PIN 1012
+#define IDM_TRAY_ABOUT 1013
 #define IDM_TRAY_EXIT 1011
 #define IDM_TRAY_ICON_BASE 1020 /* 1020..1024: built-in + 4 packs */
 #define IDM_TRAY_LANG_EN 1030
@@ -70,7 +72,6 @@ typedef struct {
 	HDC mdc;
 	HDC maskdc;
 	unsigned bitmapWidth;
-	unsigned icon_is_custom; /* nid.hIcon is shared (embedded pack icon) */
 	UINT taskbar_msg;
 } Trayicon;
 
@@ -135,6 +136,8 @@ enum {
 	MS_LANG,
 	MS_ERR_HOTKEY,
 	MS_PIN_LIMIT,
+	MS_ABOUT,
+	MS_ABOUT_INFO,
 	MS_COUNT
 };
 
@@ -157,6 +160,23 @@ static const wchar_t *strings[MS_COUNT][2] = {
 	{L"could not register (in use by another program?):",
 	 L"无法注册以下快捷键（可能已被其他程序占用）："},
 	{L"pinned windows limit reached", L"钉住窗口数量已达上限"},
+	{L"About virgo", L"关于 virgo"},
+	{L"virgo %u.%u.%u (%u-bit)\n\n"
+	 L"Virtual Desktop Manager for Windows\n"
+	 L"%u desktops, window pinning and configurable tray icons\n\n"
+	 L"Maintainer: loooinfo\n"
+	 L"Fork of henkman/virgo by Michael Henke\n"
+	 L"License: MIT\n\n"
+	 L"Project: https://github.com/loooinfo/virgo\n"
+	 L"Upstream: https://github.com/henkman/virgo",
+	 L"virgo %u.%u.%u（%u 位）\n\n"
+	 L"Windows 虚拟桌面管理器\n"
+	 L"%u 个桌面、窗口钉住与可配置托盘图标\n\n"
+	 L"维护者：loooinfo\n"
+	 L"复刻自 Michael Henke 的 henkman/virgo\n"
+	 L"许可证：MIT\n\n"
+	 L"项目：https://github.com/loooinfo/virgo\n"
+	 L"上游：https://github.com/henkman/virgo"},
 };
 
 static void *stb__sbgrowf(void *arr, unsigned increment, unsigned itemsize)
@@ -287,7 +307,7 @@ static HICON trayicon_get_icon(Virgo *v, unsigned pack, unsigned number)
 static void trayicon_set(Virgo *v, unsigned number)
 {
 	Trayicon *t;
-	HICON icon;
+	HICON icon, old;
 	char snumber[2];
 	t = &v->trayicon;
 	if (number > 9) {
@@ -295,21 +315,21 @@ static void trayicon_set(Virgo *v, unsigned number)
 	}
 	icon = trayicon_get_icon(v, v->icon_pack, number);
 	if (!icon) {
-		if (t->icon_is_custom) {
-			DestroyIcon(t->nid.hIcon);
-		}
 		snumber[0] = number + '0';
 		snumber[1] = 0;
-		t->nid.hIcon = trayicon_draw(t, snumber, 1);
-		t->icon_is_custom = 0;
-	} else {
-		if (!t->icon_is_custom) {
-			DestroyIcon(t->nid.hIcon);
-		}
-		t->nid.hIcon = icon;
-		t->icon_is_custom = 1;
+		icon = trayicon_draw(t, snumber, 1);
 	}
+	if (!icon) {
+		return; /* Keep the existing icon if allocation failed. */
+	}
+	/* LoadImage without LR_SHARED and CreateIconIndirect both return owned
+	   icons. Release the previous one after giving the shell its copy. */
+	old = t->nid.hIcon;
+	t->nid.hIcon = icon;
 	Shell_NotifyIcon(NIM_MODIFY, &t->nid);
+	if (old) {
+		DestroyIcon(old);
+	}
 }
 
 static void trayicon_deinit(Virgo *v)
@@ -317,7 +337,7 @@ static void trayicon_deinit(Virgo *v)
 	Trayicon *t;
 	t = &v->trayicon;
 	Shell_NotifyIcon(NIM_DELETE, &t->nid);
-	if (!t->icon_is_custom) {
+	if (t->nid.hIcon) {
 		DestroyIcon(t->nid.hIcon);
 	}
 	DeleteObject(t->hBitmap);
@@ -364,7 +384,6 @@ static void trayicon_init(Virgo *v)
 	SetBkColor(t->mdc, RGB(0x00, 0x00, 0x00));
 	SetTextColor(t->mdc, RGB(0x00, 0xFF, 0x00));
 	t->nid.hIcon = NULL;
-	t->icon_is_custom = 0; /* DestroyIcon(NULL) is a no-op, first set is safe */
 	trayicon_add(t);
 	trayicon_set(v, 1);
 }
@@ -435,6 +454,24 @@ static unsigned is_uwp_core_window(HWND hwnd)
 	return lstrcmpiA(cls, "Windows.UI.Core.CoreWindow") == 0;
 }
 
+static unsigned is_shell_window(HWND hwnd)
+{
+	char cls[64];
+	HWND root;
+	/* Identify the shell host through parents, separately from the owner
+	   grouping used to manage application windows and their dialogs. */
+	root = GetAncestor(hwnd, GA_ROOT);
+	if (!GetClassNameA(root ? root : hwnd, cls, sizeof(cls))) {
+		return 0;
+	}
+	return lstrcmpiA(cls, "Shell_TrayWnd") == 0 ||
+		   lstrcmpiA(cls, "Shell_SecondaryTrayWnd") == 0 ||
+		   lstrcmpiA(cls, "Progman") == 0 ||
+		   lstrcmpiA(cls, "WorkerW") == 0 ||
+		   lstrcmpiA(cls, "NotifyIconOverflowWindow") == 0 ||
+		   lstrcmpiA(cls, "TopLevelWindowForOverflowXamlIsland") == 0;
+}
+
 static HWND window_root_owner(HWND hwnd)
 {
 	HWND root;
@@ -450,8 +487,14 @@ static unsigned is_valid_window(HWND hwnd)
 	if (!GetWindowInfo(hwnd, &wi)) {
 		return 0;
 	}
-	if (!(wi.dwStyle & WS_VISIBLE) || (wi.dwExStyle & WS_EX_TOOLWINDOW) ||
+	if (!(wi.dwStyle & WS_VISIBLE) || (wi.dwStyle & WS_CHILD) ||
+		(wi.dwExStyle & WS_EX_TOOLWINDOW) ||
 		(wi.dwExStyle & WS_EX_NOACTIVATE)) {
+		return 0;
+	}
+	/* Shell surfaces and embedded monitors stay on every Virgo desktop,
+	   regardless of their extended styles on a particular Windows build. */
+	if (is_shell_window(hwnd)) {
 		return 0;
 	}
 	/* windows cloaked by dwm live on another native virtual desktop or are
@@ -512,12 +555,18 @@ static void virgo_report_hotkey_failures(Virgo *v)
 	v->hotkey_err[0] = 0;
 }
 
-static BOOL enum_func(HWND hwnd, LPARAM lParam)
+static BOOL CALLBACK enum_func(HWND hwnd, LPARAM lParam)
 {
 	unsigned i, e;
 	Virgo *v;
 	Windows *desk;
 	v = (Virgo *)lParam;
+	/* Do this before resolving owners: an embedded component must not
+	   cause its host (or a different owner) to enter a desktop list. */
+	if ((GetWindowLongPtr(hwnd, GWL_STYLE) & WS_CHILD) ||
+		is_shell_window(hwnd)) {
+		return 1;
+	}
 	/* Manage each owned-window group by its root owner. */
 	hwnd = window_root_owner(hwnd);
 	if (!is_valid_window(hwnd) || virgo_is_pinned(v, hwnd)) {
@@ -535,6 +584,16 @@ static BOOL enum_func(HWND hwnd, LPARAM lParam)
 	return 1;
 }
 
+static void virgo_prune_pinned(Virgo *v)
+{
+	unsigned i;
+	for (i = 0; i < NUM_PINNED; i++) {
+		if (v->pinned[i] && !IsWindow(v->pinned[i])) {
+			v->pinned[i] = NULL;
+		}
+	}
+}
+
 static void virgo_update(Virgo *v)
 {
 	unsigned i, e;
@@ -546,7 +605,9 @@ static void virgo_update(Virgo *v)
 		desk = &(v->desktops[i]);
 		for (e = desk->count; e-- > 0;) {
 			hwnd = desk->windows[e];
-			if (!GetWindowThreadProcessId(hwnd, NULL)) {
+			if (!GetWindowThreadProcessId(hwnd, NULL) ||
+				(GetWindowLongPtr(hwnd, GWL_STYLE) & WS_CHILD) ||
+				is_shell_window(hwnd)) {
 				windows_del(desk, hwnd);
 			}
 		}
@@ -558,14 +619,8 @@ static void virgo_update(Virgo *v)
 			windows_del(desk, hwnd);
 		}
 	}
-	EnumWindows((WNDENUMPROC)&enum_func, (LPARAM)v);
-	/* drop dead pinned windows */
-	for (i = 0; i < NUM_PINNED; i++) {
-		hwnd = v->pinned[i];
-		if (hwnd && !GetWindowThreadProcessId(hwnd, NULL)) {
-			v->pinned[i] = NULL;
-		}
-	}
+	virgo_prune_pinned(v);
+	EnumWindows(enum_func, (LPARAM)v);
 }
 
 /* pinned windows show on every desktop (adapted from kitty-panics/virgo) */
@@ -584,6 +639,7 @@ static void virgo_toggle_pin(Virgo *v, HWND target)
 {
 	HWND hwnd;
 	unsigned i;
+	virgo_prune_pinned(v);
 	hwnd = target ? window_root_owner(target) : NULL;
 	if (!hwnd || !is_valid_window(hwnd)) {
 		return;
@@ -742,7 +798,7 @@ static void virgo_deinit(Virgo *v)
 static void virgo_move_to_desk(Virgo *v, unsigned desk)
 {
 	HWND hwnd;
-	if (v->current == desk) {
+	if (desk >= NUM_DESKTOPS || v->current == desk) {
 		return;
 	}
 	virgo_update(v);
@@ -758,7 +814,7 @@ static void virgo_move_to_desk(Virgo *v, unsigned desk)
 static void virgo_go_to_desk(Virgo *v, unsigned desk)
 {
 	HWND focus;
-	if (v->current == desk) {
+	if (desk >= NUM_DESKTOPS || v->current == desk) {
 		return;
 	}
 	v->previous = v->current;
@@ -781,6 +837,16 @@ static void virgo_go_to_desk(Virgo *v, unsigned desk)
 static void virgo_go_to_previous_desk(Virgo *v)
 {
 	virgo_go_to_desk(v, v->previous);
+}
+
+static void virgo_about(Virgo *v)
+{
+	wchar_t info[1024];
+	wsprintfW(info, strings[MS_ABOUT_INFO][v->lang], VIRGO_VERSION_MAJOR,
+			  VIRGO_VERSION_MINOR, VIRGO_VERSION_PATCH,
+			  (unsigned)(sizeof(void *) * 8), NUM_DESKTOPS);
+	MessageBoxW(v->trayicon.hwnd, info, strings[MS_ABOUT][v->lang],
+				MB_OK | MB_ICONINFORMATION);
 }
 
 static void trayicon_menu(Virgo *v)
@@ -861,6 +927,7 @@ static void trayicon_menu(Virgo *v)
 				strings[MS_LANG][v->lang]);
 
 	AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+	AppendMenuW(menu, MF_STRING, IDM_TRAY_ABOUT, strings[MS_ABOUT][v->lang]);
 	AppendMenuW(menu, MF_STRING, IDM_TRAY_EXIT, strings[MS_EXIT][v->lang]);
 
 	GetCursorPos(&pt);
@@ -888,6 +955,8 @@ static void trayicon_menu(Virgo *v)
 	} else if (command == IDM_TRAY_LANG_CN && v->lang != 1) {
 		v->lang = 1;
 		virgo_save_settings(v);
+	} else if (command == IDM_TRAY_ABOUT) {
+		virgo_about(v);
 	} else if (command == IDM_TRAY_EXIT) {
 		PostQuitMessage(0);
 	}
@@ -934,6 +1003,10 @@ void __main(void)
 		if (msg.wParam == HK_QUIT) {
 			break;
 		}
+		/* A switch message may already be queued when hotkeys are paused. */
+		if (!v.handle_hotkeys && msg.wParam != HK_TOGGLE) {
+			continue;
+		}
 		if (msg.wParam == HK_TOGGLE) {
 			virgo_toggle_hotkeys(&v);
 		} else if (msg.wParam == HK_PREVIOUS) {
@@ -945,9 +1018,9 @@ void __main(void)
 			virgo_go_to_desk(&v, (v.current + 1) % NUM_DESKTOPS);
 		} else if (msg.wParam == HK_PIN) {
 			virgo_toggle_pin(&v, GetForegroundWindow());
-		} else if (msg.wParam % 2 == 0) {
+		} else if (msg.wParam < NUM_DESKTOPS * 2 && msg.wParam % 2 == 0) {
 			virgo_go_to_desk(&v, msg.wParam / 2);
-		} else {
+		} else if (msg.wParam < NUM_DESKTOPS * 2) {
 			virgo_move_to_desk(&v, (msg.wParam - 1) / 2);
 		}
 	}
